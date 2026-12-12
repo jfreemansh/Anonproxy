@@ -42,6 +42,9 @@ def _anon_content(engine, content: Any) -> Any:
                 b = dict(block)
                 if isinstance(b.get("text"), str):
                     b["text"] = _anon_str(engine, b["text"])
+                # Anthropic extended thinking block
+                if isinstance(b.get("thinking"), str):
+                    b["thinking"] = _anon_str(engine, b["thinking"])
                 # Anthropic tool_result: content is str or list of text blocks
                 if "content" in b:
                     b["content"] = _anon_content(engine, b["content"])
@@ -69,6 +72,12 @@ def _anon_tool_call(engine, tc: Any) -> Any:
         if args is not None:
             fn = dict(fn)
             fn["arguments"] = json.dumps(_anon_value(engine, args))
+            tc["function"] = fn
+        elif fn["arguments"].strip():
+            # Malformed/partial JSON in history: still anonymize as text so
+            # raw secrets don't leak through on a parse error.
+            fn = dict(fn)
+            fn["arguments"] = _anon_str(engine, fn["arguments"])
             tc["function"] = fn
     return tc
 
@@ -126,8 +135,9 @@ def anonymize_anthropic_request(engine, body: dict) -> dict:
 
 
 def anonymize_gemini_request(engine, body):
-    """Google generativelanguage shape: redact only parts[].text leaves so
-    roles, model names and tool schemas' structure stay intact."""
+    """Google generativelanguage shape: redact parts[].text leaves as well as
+    tool-call payloads (functionCall.args, functionResponse.response) so roles,
+    model names and tool schemas stay intact."""
     return _anon_gemini_value(engine, body)
 
 
@@ -135,14 +145,37 @@ def _anon_gemini_value(engine, val):
     if isinstance(val, list):
         return [_anon_gemini_value(engine, v) for v in val]
     if isinstance(val, dict):
-        return {k: (_anon_str(engine, v) if k == "text" and isinstance(v, str)
-                    else _anon_gemini_value(engine, v))
-                for k, v in val.items()}
+        out = {}
+        for k, v in val.items():
+            if k == "text" and isinstance(v, str):
+                out[k] = _anon_str(engine, v)
+            elif k == "functionCall" and isinstance(v, dict):
+                fc = dict(v)
+                if "args" in fc:
+                    fc["args"] = _anon_value(engine, fc["args"])
+                out[k] = fc
+            elif k == "functionResponse" and isinstance(v, dict):
+                fr = dict(v)
+                if "response" in fr:
+                    fr["response"] = _anon_value(engine, fr["response"])
+                out[k] = fr
+            else:
+                out[k] = _anon_gemini_value(engine, v)
+        return out
     return val
 
 
 def anonymize_openai_request(engine, body: dict) -> dict:
     body = dict(body)
+    if "prompt" in body:
+        prompt = body["prompt"]
+        if isinstance(prompt, str):
+            body["prompt"] = _anon_str(engine, prompt)
+        elif isinstance(prompt, list):
+            body["prompt"] = [
+                _anon_str(engine, p) if isinstance(p, str) else p
+                for p in prompt
+            ]
     if isinstance(body.get("messages"), list):
         new = []
         for m in body["messages"]:
@@ -156,6 +189,42 @@ def anonymize_openai_request(engine, body: dict) -> dict:
                 m["tool_calls"] = [_anon_tool_call(engine, tc) for tc in m["tool_calls"]]
             new.append(m)
         body["messages"] = new
+    return body
+
+
+def anonymize_openai_responses_request(engine, body: dict) -> dict:
+    """OpenAI Responses API (/v1/responses): ``instructions`` + ``input``."""
+    body = dict(body)
+    if isinstance(body.get("instructions"), str):
+        body["instructions"] = _anon_str(engine, body["instructions"])
+    inp = body.get("input")
+    if isinstance(inp, str):
+        body["input"] = _anon_str(engine, inp)
+    elif isinstance(inp, list):
+        new_items = []
+        for item in inp:
+            if isinstance(item, str):
+                new_items.append(_anon_str(engine, item))
+                continue
+            if not isinstance(item, dict):
+                new_items.append(item)
+                continue
+            it = dict(item)
+            if "content" in it:
+                it["content"] = _anon_content(engine, it["content"])
+            if it.get("type") == "function_call" and isinstance(it.get("arguments"), str):
+                try:
+                    args = json.loads(it["arguments"])
+                except json.JSONDecodeError:
+                    args = None
+                if args is not None:
+                    it["arguments"] = json.dumps(_anon_value(engine, args))
+                elif it["arguments"].strip():
+                    it["arguments"] = _anon_str(engine, it["arguments"])
+            if it.get("type") == "function_call_output" and "output" in it:
+                it["output"] = _anon_content(engine, it["output"])
+            new_items.append(it)
+        body["input"] = new_items
     return body
 
 

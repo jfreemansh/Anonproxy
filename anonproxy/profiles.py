@@ -15,8 +15,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
-import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -97,7 +97,10 @@ def close_engagement(settings: Settings, keep_vault: bool = False,
     from .engine import Engine  # local import: avoids engine<->profiles cycle at load
 
     eng = Engine(settings=settings)
-    rows = eng.export()
+    try:
+        rows = eng.export()
+    finally:
+        eng.vault.close()
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base = os.environ.get("ANONPROXY_EXPORTS_DIR",
                           str(Path.home() / ".anonproxy" / "exports"))
@@ -110,6 +113,7 @@ def close_engagement(settings: Settings, keep_vault: bool = False,
     json_path.write_text(json.dumps(
         {"engagement": settings.engagement_id, "exported_at": stamp, "mappings": rows},
         indent=2))
+    os.chmod(json_path, 0o600)
 
     import csv
     csv_path = out_dir / f"{settings.engagement_id}-{stamp}.csv"
@@ -119,6 +123,7 @@ def close_engagement(settings: Settings, keep_vault: bool = False,
         for r in rows:
             w.writerow([r["entity_type"], r["original"], r["surrogate"],
                         r.get("confidence", 1.0)])
+    os.chmod(csv_path, 0o600)
 
     vault_removed = False
     if not keep_vault and not settings.ephemeral:
@@ -130,7 +135,7 @@ def close_engagement(settings: Settings, keep_vault: bool = False,
                 vault_removed = True
             except FileNotFoundError:
                 continue
-            except sqlite3.OperationalError:
+            except OSError:
                 continue  # locked by a running proxy — leave it, say so
     return {"count": len(rows), "json": str(json_path), "csv": str(csv_path),
             "vault_removed": vault_removed}
@@ -224,6 +229,6 @@ def open_in_editor(path: Path) -> None:
     if shutil.which("open"):           # macOS
         subprocess.Popen(["open", "-t", str(path)])
     elif os.environ.get("EDITOR"):
-        subprocess.Popen([os.environ["EDITOR"], str(path)])
+        subprocess.Popen([*shlex.split(os.environ["EDITOR"]), str(path)])
     elif shutil.which("xdg-open"):
         subprocess.Popen(["xdg-open", str(path)])

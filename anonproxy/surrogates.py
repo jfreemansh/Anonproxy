@@ -54,19 +54,20 @@ _TESTNETS = [
 _DOC_V6 = ipaddress.ip_network("2001:db8::/32")
 
 
-def _stream(key: str, *parts: str) -> bytes:
+def _stream(key: str, *parts: str, min_bytes: int = 4096) -> bytes:
     """A deterministic, effectively unbounded byte stream from a keyed seed."""
     seed = hmac.new(key.encode(), "\x00".join(parts).encode(), hashlib.sha256).digest()
     out = bytearray(seed)
     counter = 0
-    while len(out) < 4096:
+    while len(out) < min_bytes:
         counter += 1
         out += hashlib.sha256(seed + counter.to_bytes(4, "big")).digest()
     return bytes(out)
 
 
 def _pick(stream: bytes, alphabet: str, n: int, offset: int = 0) -> str:
-    return "".join(alphabet[stream[offset + i] % len(alphabet)] for i in range(n))
+    slen = len(stream)
+    return "".join(alphabet[stream[(offset + i) % slen] % len(alphabet)] for i in range(n))
 
 
 def _int(stream: bytes, offset: int = 0, width: int = 4) -> int:
@@ -80,12 +81,12 @@ def generate(entity_type: str, original: str, *, engagement: str = "default", sa
     alternate deterministic value for the same original.
     """
     t = (entity_type or "OTHER").upper()
-    s = _stream(engagement, t, original, salt)
+    s = _stream(engagement, t, original, salt, min_bytes=max(4096, len(original) + 64))
 
     if t == "IP_ADDRESS":
-        return _ip(original, s)
+        return _ip(original, s, salted=bool(salt))
     if t == "CIDR":
-        return _cidr(original, s)
+        return _cidr(original, s, salted=bool(salt))
     if t == "IPV6" or (t == "IP_ADDRESS" and ":" in original):
         return _ipv6(s)
     if t == "HASH":
@@ -105,9 +106,11 @@ def generate(entity_type: str, original: str, *, engagement: str = "default", sa
     if t == "USERNAME":
         return f"u{_pick(s, _LOWER + _DIGITS, 6)}"
     if t == "PERSON":
-        return f"{_FIRST[_int(s) % len(_FIRST)]} {_LAST[_int(s, 4) % len(_LAST)]}"
+        base = f"{_FIRST[_int(s) % len(_FIRST)]} {_LAST[_int(s, 4) % len(_LAST)]}"
+        return f"{base} {_pick(s, _ALNUM, 3, 8)}" if salt else base
     if t == "ORGANIZATION":
-        return f"{_ORG_A[_int(s) % len(_ORG_A)]} {_ORG_B[_int(s, 4) % len(_ORG_B)]}"
+        base = f"{_ORG_A[_int(s) % len(_ORG_A)]} {_ORG_B[_int(s, 4) % len(_ORG_B)]}"
+        return f"{base} {_pick(s, _ALNUM, 3, 8)}" if salt else base
     if t == "PAYMENT_CARD":
         return _payment_card(original, s)
     if t == "CREDENTIAL":
@@ -126,13 +129,22 @@ def generate(entity_type: str, original: str, *, engagement: str = "default", sa
 # ---------------------------------------------------------------------------
 # Type-specific builders
 # ---------------------------------------------------------------------------
-def _ip(original: str, s: bytes) -> str:
+# RFC 2544 benchmarking space (131,070 hosts) — overflow when TEST-NET collides.
+_BENCHMARK_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _ip(original: str, s: bytes, *, salted: bool = False) -> str:
     try:
         ip = ipaddress.ip_address(original)
     except ValueError:
         ip = None
     if ip is not None and ip.version == 6:
         return _ipv6(s)
+    if salted:
+        # Overflow into RFC 2544 (198.18.0.0/15) so large engagements (>759 hosts)
+        # never exhaust the 3 RFC 5737 /24 ranges.
+        host = 1 + (_int(s, 4) % 131_070)
+        return str(_BENCHMARK_NET.network_address + host)
     net = _TESTNETS[_int(s) % len(_TESTNETS)]
     host = 1 + (_int(s, 4) % 253)  # .1 .. .254
     return str(net.network_address + host)
@@ -143,8 +155,12 @@ def _ipv6(s: bytes) -> str:
     return f"2001:db8:{suffix}"
 
 
-def _cidr(original: str, s: bytes) -> str:
+def _cidr(original: str, s: bytes, *, salted: bool = False) -> str:
     prefix = original.split("/")[-1] if "/" in original else "24"
+    if salted:
+        second = 18 + (s[0] & 1)
+        third = s[1]
+        return f"198.{second}.{third}.0/{prefix}"
     net = _TESTNETS[_int(s) % len(_TESTNETS)]
     return f"{net.network_address}/{prefix}"
 
@@ -157,9 +173,12 @@ def _hash_like(original: str, s: bytes) -> str:
     id), so the same hash never maps to the same surrogate across engagements.
     """
     if ":" in original and re.fullmatch(r"[0-9a-fA-F:]+", original):
-        return ":".join(
-            _hash_like(part, hashlib.sha256(s + part.encode()).digest())
-            for part in original.split(":"))
+        out_parts = []
+        for idx, part in enumerate(original.split(":")):
+            part_stream = _stream(f"hash-part-{idx}", part, s[:32].hex(),
+                                  min_bytes=max(64, len(part)))
+            out_parts.append(_hash_like(part, part_stream))
+        return ":".join(out_parts)
     upper = original.isupper()
     n = len(original)
     out = _pick(s, _HEX, n)
@@ -173,8 +192,9 @@ def _mac(s: bytes) -> str:
     return ":".join(f"{o:02x}" for o in octets)
 
 
-_TOKEN_PREFIXES = ["AKIA", "ASIA", "ghp_", "gho_", "sk_live_", "sk_test_",
-                   "pk_live_", "xoxb-", "xoxp-", "glpat-", "AIza"]
+_TOKEN_PREFIXES = ["AKIA", "ASIA", "ghp_", "gho_", "github_pat_", "sk-ant-",
+                   "sk-proj-", "sk_live_", "sk_test_", "pk_live_", "xoxb-",
+                   "xoxp-", "glpat-", "AIza", "hf_"]
 
 
 def _token_like(original: str, s: bytes) -> str:

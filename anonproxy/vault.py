@@ -53,10 +53,26 @@ def _derive_key(passphrase: bytes, salt: bytes) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", passphrase, salt, _KDF_ITERS)
 
 
+def _write_private(path: Path | str, data: bytes) -> None:
+    """Create or truncate ``path`` with 0600 permissions from the start."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    os.chmod(path, 0o600)
+
+
 class Vault:
     def __init__(self, settings: Settings):
         self.settings = settings
         self._lock = threading.RLock()
+        self._closed = False
         self._enc_key: Optional[bytes] = None
         self._enc_path: Optional[str] = None
         self._tmp_path: Optional[Path] = None
@@ -82,10 +98,10 @@ class Vault:
                 # adopt an existing plaintext vault: next persist encrypts it
                 log.info("adopting plaintext vault %r — will be encrypted "
                          "on next write", settings.engagement_id)
-                import shutil
-                shutil.copyfile(settings.vault_path(), self._tmp_path)
-                os.chmod(self._tmp_path, 0o600)
+                _write_private(self._tmp_path, settings.vault_path().read_bytes())
             self._conn = sqlite3.connect(str(self._tmp_path), check_same_thread=False)
+            if self._tmp_path.exists():
+                os.chmod(self._tmp_path, 0o600)
         elif settings.ephemeral:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
         elif os.path.exists(str(settings.vault_path()) + ".enc"):
@@ -94,7 +110,10 @@ class Vault:
                 f"but no key is configured — set ANONPROXY_VAULT_PASSPHRASE or "
                 f"restore ~/.anonproxy/vault.key")
         else:
-            self._conn = sqlite3.connect(str(settings.vault_path()), check_same_thread=False)
+            vp = settings.vault_path()
+            self._conn = sqlite3.connect(str(vp), check_same_thread=False)
+            if vp.exists():
+                os.chmod(vp, 0o600)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._init_schema()
         # in-process caches for hot-path speed
@@ -103,16 +122,10 @@ class Vault:
         # different surrogates for the same original. cli.py always runs one
         # process (no uvicorn `workers=`); if that ever changes, this needs a
         # shared cache (e.g. push the uniqueness check into SQLite itself).
-        self._fwd: dict[str, str] = {}     # normalized original -> surrogate
-        self._rev: dict[str, str] = {}     # surrogate -> original
+        self._fwd: dict[str, str] = {}     # exact original -> surrogate
+        self._rev: dict[str, str] = {}     # surrogate -> exact original
+        self._types: dict[str, str] = {}   # exact original -> entity_type
         self._load_cache()
-
-    @staticmethod
-    def _safe_name() -> str:
-        s = Settings()
-        safe = "".join(c if c.isalnum() or c in "-_." else "_"
-                       for c in s.engagement_id)
-        return safe
 
     def _read_envelope_salt(self) -> bytes:
         enc = str(self.settings.vault_path()) + ".enc"
@@ -124,14 +137,15 @@ class Vault:
     def _seal(self) -> None:
         """Re-encrypt the temp DB into the envelope (atomic replace)."""
         assert self._enc_key and self._enc_path and self._tmp_path
+        # Flush WAL pages into the main sqlite file before reading it, or
+        # recently committed mappings sitting in -wal are lost from the seal.
+        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         with open(self._tmp_path, "rb") as fh:
             plaintext = fh.read()
         nonce = secrets.token_bytes(_NONCE_LEN)
         ct = AESGCM(self._enc_key).encrypt(nonce, plaintext, None)
         tmp_enc = self._enc_path + ".tmp"
-        with open(tmp_enc, "wb") as fh:
-            fh.write(_ENC_MAGIC + self._salt + nonce + ct)
-        os.chmod(tmp_enc, 0o600)
+        _write_private(tmp_enc, _ENC_MAGIC + self._salt + nonce + ct)
         os.replace(tmp_enc, self._enc_path)
 
     def _unseal_to(self, dest: Path) -> None:
@@ -147,9 +161,7 @@ class Vault:
             raise RuntimeError(
                 f"wrong ANONPROXY_VAULT_PASSPHRASE for engagement "
                 f"{self.settings.engagement_id!r} (decryption failed)") from e
-        with open(dest, "wb") as fh:
-            fh.write(plaintext)
-        os.chmod(dest, 0o600)
+        _write_private(dest, plaintext)
 
     def _init_schema(self) -> None:
         self._conn.execute(
@@ -169,15 +181,31 @@ class Vault:
         self._conn.commit()
 
     def _load_cache(self) -> None:
-        for original, _norm, surrogate in self._conn.execute(
-            "SELECT original, norm, surrogate FROM mappings"
+        for original, entity_type, surrogate in self._conn.execute(
+            "SELECT original, entity_type, surrogate FROM mappings"
         ):
             self._fwd[original] = surrogate
             self._rev[surrogate] = original
+            self._types[original] = entity_type
 
     @staticmethod
     def _norm(text: str) -> str:
         return text.casefold()
+
+    def _mint_surrogate(self, original: str, entity_type: str) -> str:
+        """Generate a unique surrogate (caller must hold ``self._lock``)."""
+        salt = ""
+        for attempt in range(64):
+            surrogate = surrogates.generate(
+                entity_type, original,
+                engagement=self.settings.engagement_id, salt=salt,
+            )
+            if surrogate not in self._rev and surrogate != original:
+                return surrogate
+            salt = f"#{attempt}"
+        log.error("could not generate a unique surrogate for %r (%s) "
+                  "after 64 salted attempts", original, entity_type)
+        raise RuntimeError("could not generate a unique surrogate")
 
     # -- public API ---------------------------------------------------------
     def get_or_create(self, original: str, entity_type: str) -> tuple[str, bool]:
@@ -188,21 +216,7 @@ class Vault:
             if existing is not None:
                 return existing, False
 
-            # deterministic generation, collision-broken by salt
-            salt = ""
-            for attempt in range(64):
-                surrogate = surrogates.generate(
-                    entity_type, original,
-                    engagement=self.settings.engagement_id, salt=salt,
-                )
-                if surrogate not in self._rev and surrogate != original:
-                    break
-                salt = f"#{attempt}"
-            else:  # pragma: no cover - astronomically unlikely
-                log.error("could not generate a unique surrogate for %r (%s) "
-                          "after 64 salted attempts", original, entity_type)
-                raise RuntimeError("could not generate a unique surrogate")
-
+            surrogate = self._mint_surrogate(original, entity_type)
             self._conn.execute(
                 "INSERT OR REPLACE INTO mappings(original, norm, entity_type, surrogate) "
                 "VALUES (?,?,?,?)",
@@ -213,7 +227,36 @@ class Vault:
                 self._seal()
             self._fwd[original] = surrogate
             self._rev[surrogate] = original
+            self._types[original] = entity_type
             return surrogate, True
+
+    def get_or_create_many(self, items: list[tuple[str, str]]) -> dict[str, str]:
+        """Batch ``get_or_create``: one SQLite commit and one encryption seal
+        for all newly-seen entities in a request."""
+        result: dict[str, str] = {}
+        new_rows: list[tuple[str, str, str, str]] = []
+        with self._lock:
+            for original, entity_type in items:
+                existing = self._fwd.get(original)
+                if existing is not None:
+                    result[original] = existing
+                    continue
+                surrogate = self._mint_surrogate(original, entity_type)
+                self._fwd[original] = surrogate
+                self._rev[surrogate] = original
+                self._types[original] = entity_type
+                result[original] = surrogate
+                new_rows.append((original, self._norm(original), entity_type, surrogate))
+            if new_rows:
+                self._conn.executemany(
+                    "INSERT OR REPLACE INTO mappings(original, norm, entity_type, surrogate) "
+                    "VALUES (?,?,?,?)",
+                    new_rows,
+                )
+                self._conn.commit()
+                if self._enc_key:
+                    self._seal()
+        return result
 
     def all_mappings(self) -> list[tuple[str, str]]:
         """``(surrogate, original)`` pairs, longest surrogate first.
@@ -230,9 +273,7 @@ class Vault:
         """``(original, entity_type)`` pairs, longest original first — used by the
         consistency rescan so an entity seen once is always caught again."""
         with self._lock:
-            rows = list(
-                self._conn.execute("SELECT original, entity_type FROM mappings")
-            )
+            rows = list(self._types.items())
         rows.sort(key=lambda r: len(r[0]), reverse=True)
         return rows
 
@@ -250,6 +291,7 @@ class Vault:
                     "DELETE FROM mappings WHERE original = ?", (original,))
                 self._fwd.pop(original, None)
                 self._rev.pop(surrogate, None)
+                self._types.pop(original, None)
                 gone.append(original)
             if gone:
                 self._conn.commit()
@@ -283,14 +325,19 @@ class Vault:
 
     def close(self) -> None:
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
             if self._enc_key:
                 try:
                     self._seal()
                 except Exception:      # best effort on shutdown
                     log.exception("final vault seal failed")
             self._conn.close()
-            if self._tmp_path and self._tmp_path.exists():
-                try:
-                    os.unlink(self._tmp_path)
-                except OSError:
-                    pass
+            if self._tmp_path:
+                for suffix in ("", "-wal", "-shm"):
+                    p = Path(str(self._tmp_path) + suffix)
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass

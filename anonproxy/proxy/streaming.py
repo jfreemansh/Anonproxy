@@ -51,7 +51,11 @@ def _data_event(event: str, payload: dict) -> str:
 # streamed tool_use call's arguments (partial_json) and must be restored too,
 # or a client executing the tool call acts on the surrogate instead of the
 # real value.
-_DELTA_FIELD = {"text_delta": "text", "input_json_delta": "partial_json"}
+_DELTA_FIELD = {
+    "text_delta": "text",
+    "thinking_delta": "thinking",
+    "input_json_delta": "partial_json",
+}
 
 
 async def anthropic_stream(engine, aiter_bytes) -> AsyncIterator[str]:
@@ -108,6 +112,7 @@ async def anthropic_stream(engine, aiter_bytes) -> AsyncIterator[str]:
             if etype == "content_block_delta" and field:
                 idx = obj.get("index", 0)
                 if idx in done:
+                    pending_event = None
                     continue        # block already fully delivered
                 entry = restorers.get(idx)
                 if entry is None:
@@ -226,26 +231,204 @@ async def openai_stream(engine, aiter_bytes) -> AsyncIterator[str]:
                         sr = tool_restorers.get(key)
                         if sr is None:
                             sr = tool_restorers[key] = engine.stream_restorer(json_args=True)
-                        fn["arguments"] = sr.push(args)
+                        pushed = sr.push(args)
                         acc = raw_args.get(key, "") + args
                         raw_args[key] = acc
                         try:
                             json.loads(acc)
                         except json.JSONDecodeError:
-                            pass
+                            fn["arguments"] = pushed
                         else:
                             tail = sr.flush()
                             done_tools.add(key)
                             raw_args.pop(key, None)
-                            if tail:
-                                chunk = {"choices": [{
-                                    "index": cidx,
-                                    "delta": {"tool_calls": [
-                                        {"index": tidx,
-                                         "function": {"arguments": tail}}]}}]}
-                                yield f"data: {json.dumps(chunk)}\n\n"
+                            tool_restorers.pop(key, None)
+                            fn["arguments"] = pushed + tail
             yield f"data: {json.dumps(obj)}\n\n"
     finally:
         # Upstream ended without [DONE]: same contract as anthropic_stream.
         async for piece in _flush_all():
             yield piece
+
+
+async def gemini_stream(engine, aiter_bytes) -> AsyncIterator[str]:
+    """Streaming deanonymization for Gemini ``streamGenerateContent?alt=sse``."""
+    from . import transform
+
+    restorers: dict[tuple[int, int], object] = {}
+
+    def _flush_all() -> list[str]:
+        events: list[str] = []
+        for (cidx, _pidx), sr in list(restorers.items()):
+            tail = sr.flush()
+            if tail:
+                chunk = {"candidates": [{"index": cidx,
+                                         "content": {"role": "model",
+                                                     "parts": [{"text": tail}]}}]}
+                events.append(f"data: {json.dumps(chunk)}\n\n")
+        restorers.clear()
+        return events
+
+    try:
+        async for line in _lines(aiter_bytes):
+            line = line.rstrip("\r")
+            if not line.startswith("data:"):
+                yield line + "\n"
+                continue
+            raw = line[len("data:"):].strip()
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                yield line + "\n"
+                continue
+            for c_pos, cand in enumerate(obj.get("candidates") or []):
+                if not isinstance(cand, dict):
+                    continue
+                cidx = cand.get("index", c_pos)
+                content = cand.get("content")
+                if not isinstance(content, dict):
+                    continue
+                parts = content.get("parts")
+                if not isinstance(parts, list):
+                    continue
+                for pidx, part in enumerate(parts):
+                    if not isinstance(part, dict):
+                        continue
+                    if isinstance(part.get("text"), str) and part["text"]:
+                        key = (cidx, pidx)
+                        sr = restorers.get(key)
+                        if sr is None:
+                            sr = restorers[key] = engine.stream_restorer()
+                        part["text"] = sr.push(part["text"])
+                    elif "functionCall" in part:
+                        part["functionCall"] = transform.deanonymize_json(
+                            engine, part["functionCall"])
+            yield f"data: {json.dumps(obj)}\n\n"
+    finally:
+        for ev in _flush_all():
+            yield ev
+
+
+async def openai_responses_stream(engine, aiter_bytes) -> AsyncIterator[str]:
+    """Streaming deanonymization for OpenAI Responses API (/v1/responses)."""
+    from . import transform
+
+    text_restorers: dict[tuple[int, int], object] = {}
+    arg_restorers: dict[int, object] = {}
+    pending_event: str | None = None
+
+    def _emit_text_tail(key: tuple[int, int]) -> str:
+        sr = text_restorers.pop(key, None)
+        if sr is None:
+            return ""
+        tail = sr.flush()
+        if not tail:
+            return ""
+        oidx, cidx = key
+        return _data_event("response.output_text.delta", {
+            "type": "response.output_text.delta",
+            "output_index": oidx,
+            "content_index": cidx,
+            "delta": tail,
+        })
+
+    def _emit_arg_tail(oidx: int) -> str:
+        sr = arg_restorers.pop(oidx, None)
+        if sr is None:
+            return ""
+        tail = sr.flush()
+        if not tail:
+            return ""
+        return _data_event("response.function_call_arguments.delta", {
+            "type": "response.function_call_arguments.delta",
+            "output_index": oidx,
+            "delta": tail,
+        })
+
+    try:
+        async for line in _lines(aiter_bytes):
+            line = line.rstrip("\r")
+            if not line.startswith("data:"):
+                if line.startswith("event:"):
+                    pending_event = line + "\n"
+                    continue
+                if pending_event is not None:
+                    yield pending_event
+                    pending_event = None
+                yield line + "\n"
+                continue
+            raw = line[len("data:"):].strip()
+            if raw == "[DONE]":
+                for key in list(text_restorers):
+                    ev = _emit_text_tail(key)
+                    if ev:
+                        yield ev
+                for oidx in list(arg_restorers):
+                    ev = _emit_arg_tail(oidx)
+                    if ev:
+                        yield ev
+                if pending_event is not None:
+                    yield pending_event
+                    pending_event = None
+                yield "data: [DONE]\n\n"
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                if pending_event is not None:
+                    yield pending_event
+                    pending_event = None
+                yield line + "\n"
+                continue
+
+            etype = obj.get("type")
+            if etype == "response.output_text.delta" and isinstance(obj.get("delta"), str):
+                key = (obj.get("output_index", 0), obj.get("content_index", 0))
+                sr = text_restorers.get(key)
+                if sr is None:
+                    sr = text_restorers[key] = engine.stream_restorer()
+                obj["delta"] = sr.push(obj["delta"])
+            elif etype == "response.function_call_arguments.delta" and isinstance(obj.get("delta"), str):
+                oidx = obj.get("output_index", 0)
+                sr = arg_restorers.get(oidx)
+                if sr is None:
+                    sr = arg_restorers[oidx] = engine.stream_restorer(json_args=True)
+                obj["delta"] = sr.push(obj["delta"])
+            elif etype == "response.output_text.done":
+                key = (obj.get("output_index", 0), obj.get("content_index", 0))
+                ev = _emit_text_tail(key)
+                if ev:
+                    yield ev
+                obj = transform.deanonymize_json(engine, obj)
+            elif etype == "response.function_call_arguments.done":
+                oidx = obj.get("output_index", 0)
+                ev = _emit_arg_tail(oidx)
+                if ev:
+                    yield ev
+                obj = transform.deanonymize_json(engine, obj)
+            elif etype in ("response.output_item.done", "response.completed"):
+                for key in list(text_restorers):
+                    ev = _emit_text_tail(key)
+                    if ev:
+                        yield ev
+                for oidx in list(arg_restorers):
+                    ev = _emit_arg_tail(oidx)
+                    if ev:
+                        yield ev
+                obj = transform.deanonymize_json(engine, obj)
+
+            if pending_event is not None:
+                yield pending_event
+                pending_event = None
+            yield f"data: {json.dumps(obj)}\n\n"
+    finally:
+        if pending_event is not None:
+            yield pending_event
+        for key in list(text_restorers):
+            ev = _emit_text_tail(key)
+            if ev:
+                yield ev
+        for oidx in list(arg_restorers):
+            ev = _emit_arg_tail(oidx)
+            if ev:
+                yield ev

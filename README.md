@@ -325,10 +325,12 @@ What just happened:
   or changed their case.
 - Open `http://127.0.0.1:8099/audit` to see exactly what was swapped.
 
-The same works for OpenAI-style clients — just call
-`http://127.0.0.1:8099/v1/chat/completions` with your usual OpenAI payload.
+The same works for OpenAI-style clients — `/v1/chat/completions`,
+`/v1/completions`, and `/v1/responses` (Responses API, sync and streaming) are
+all handled natively, as are Anthropic extended `thinking` blocks/deltas.
 And for **Google Gemini** (REST shape is handled natively, including
-`countTokens`; auth headers/query keys pass through untouched):
+`streamGenerateContent`, `countTokens`, and `functionCall`/`functionResponse`
+tool payloads; auth headers/query keys pass through untouched):
 
 ```bash
 curl -s "http://127.0.0.1:8099/v1beta/models/gemini-2.5-flash:generateContent?key=$GEMINI_API_KEY" \
@@ -342,7 +344,8 @@ Upstream defaults to `generativelanguage.googleapis.com` (override with
 ## MCP servers (`anonproxy mcp`)
 
 Wrap **any stdio MCP server** so its tool *results* are anonymized before
-they enter model context — host→server traffic passes through untouched:
+they enter model context, and any surrogates passed back in host→server
+`params.arguments` are restored to real values before reaching the local tool:
 
 ```jsonc
 // .mcp.json — point the host at the wrapper instead of the server binary
@@ -352,17 +355,20 @@ they enter model context — host→server traffic passes through untouched:
 ```
 
 Server→host messages have every detected entity replaced inside
-`result.content[].text`, resource `contents[].text`, and legacy string
-`content`; ids/methods/params stay verbatim. Restoration back to real values
-uses the same engagement vault as everything else.
+`result.content[].text`, `structuredContent`, `uri`, resource
+`contents[].text`, and legacy string `content` (with a 16 MiB line buffer for
+large tool outputs); ids and methods stay verbatim. Restoration back to real
+values uses the same engagement vault as everything else.
 
 ## Audit dashboard
 
 Open `http://127.0.0.1:8099/audit` (or `python -m anonproxy audit`) to review
 every `original → surrogate` mapping live during an engagement — filterable by
-type, with counts and CSV export. It binds to localhost and honours
-`ANONPROXY_API_TOKEN` if set; disable it with `ANONPROXY_AUDIT=false`. It exposes
-the reverse lookup, so treat it as an operator-only debug view.
+type and low-confidence score, with counts and CSV export. It binds to
+localhost, serves a strict nonce-based `Content-Security-Policy` header, shows
+a warning banner if bound or accessed off-loopback, and honours
+`ANONPROXY_API_TOKEN` if set; disable it with `ANONPROXY_AUDIT=false`. It
+exposes the reverse lookup, so treat it as an operator-only debug view.
 
 If a detector backend errors mid-engagement (a floor-detector crash, a contextual
 backend throwing), the stats bar shows a red `⚠ <name> failed ×N` pill instead of
@@ -584,7 +590,7 @@ rather than staying green while quietly returning zero detections.
 ## Tests
 
 ```bash
-python3 -m pytest -q                    # 134 tests: round-trip, streaming, proxy, audit, verify, detectors, tool-calls, vault, profiles, llm_detector, webapp, scope, config, polish
+python3 -m pytest -q                    # 170+ tests: round-trip, streaming, proxy, audit, verify, detectors, tool-calls, vault, profiles, llm_detector, webapp, scope, config, polish, regressions
 python3 scripts/benchmark_roundtrip.py  # naive vs tolerant pass-rate table
 ```
 
@@ -635,11 +641,12 @@ security issues go to [SECURITY.md](SECURITY.md).
 
 ## Releases & CI
 
-Pushing a tag (`vX.Y.Z`) triggers two GitHub Actions workflows:
-`Anonbar-macos-arm64.zip` + `Anonbar-macos-intel.zip` (self-contained apps with the
-Python runtime embedded) are attached to the release, and matching sdist +
-wheel are published to [PyPI](https://pypi.org/project/anonproxy/) via
-trusted publishing.
+CI runs Python linting (`ruff`), the full `pytest` suite, and a Gradle build of
+the Burp extension JAR on every push and pull request. Pushing a tag (`vX.Y.Z`)
+triggers two GitHub Actions workflows: `Anonbar-macos-arm64.zip` +
+`Anonbar-macos-intel.zip` (self-contained apps with the Python runtime
+embedded) are attached to the release, and matching sdist + wheel are published
+to [PyPI](https://pypi.org/project/anonproxy/) via trusted publishing.
 
 ## License
 

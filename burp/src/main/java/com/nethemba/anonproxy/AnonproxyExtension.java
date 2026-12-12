@@ -59,6 +59,9 @@ public class AnonproxyExtension implements BurpExtension, HttpHandler, ContextMe
             "anonproxy.engine", "ANONPROXY_ENGINE", "http://127.0.0.1:8099");
     private static final String TOKEN = cfg(
             "anonproxy.token", "ANONPROXY_API_TOKEN", "");
+    private static final boolean STRICT = "true".equalsIgnoreCase(
+            cfg("anonproxy.strict", "ANONPROXY_STRICT", "false"))
+            || "1".equals(cfg("anonproxy.strict", "ANONPROXY_STRICT", "false"));
 
     // Engagement resolution: an explicit setting (system property / env) wins;
     // otherwise the extension FOLLOWS THE ENGINE — /anonproxy/health reports
@@ -107,10 +110,14 @@ public class AnonproxyExtension implements BurpExtension, HttpHandler, ContextMe
             return explicit;
         }
         try {
-            var req = java.net.http.HttpRequest.newBuilder()
+            var reqBuilder = java.net.http.HttpRequest.newBuilder()
                     .uri(URI.create(ENGINE + "/anonproxy/health"))
                     .timeout(Duration.ofSeconds(3))
-                    .GET().build();
+                    .GET();
+            if (!TOKEN.isEmpty()) {
+                reqBuilder.header("X-Anonproxy-Token", TOKEN);
+            }
+            var req = reqBuilder.build();
             var resp = http.send(req, BodyHandlers.ofString());
             String body = resp.body();
             if (resp.statusCode() == 200 && body != null) {
@@ -146,6 +153,9 @@ public class AnonproxyExtension implements BurpExtension, HttpHandler, ContextMe
         if (!request.hasHeader("X-Anonproxy")) {
             return RequestToBeSentAction.continueWith(request);
         }
+        if (anonymizedMessageIds.size() > 4096) {
+            anonymizedMessageIds.clear();
+        }
         anonymizedMessageIds.add(request.messageId());
         HttpRequest updated = request.withRemovedHeader("X-Anonproxy");
 
@@ -166,6 +176,9 @@ public class AnonproxyExtension implements BurpExtension, HttpHandler, ContextMe
             String withLabel = call("/anonproxy/anonymize", "Cookie: " + cookie, true);
             if (withLabel != null && withLabel.regionMatches(true, 0, "Cookie: ", 0, 8)) {
                 updated = updated.withHeader("Cookie", withLabel.substring(8));
+            } else if (STRICT) {
+                log.logToError("Anonproxy strict mode: engine unreachable — stripping Cookie header");
+                updated = updated.withRemovedHeader("Cookie");
             } else {
                 log.logToError("Anonproxy engine unreachable or returned unexpected shape "
                         + "— Cookie header left unchanged");
@@ -176,7 +189,12 @@ public class AnonproxyExtension implements BurpExtension, HttpHandler, ContextMe
         if (body != null && !body.isEmpty()) {
             String anon = call("/anonproxy/anonymize", body, true);
             if (anon == null) {
-                log.logToError("Anonproxy engine unreachable — body left unchanged");
+                if (STRICT) {
+                    log.logToError("Anonproxy strict mode: engine unreachable — refusing to send raw body");
+                    updated = updated.withBody("[ANONPROXY STRICT MODE: engine unreachable — body withheld]");
+                } else {
+                    log.logToError("Anonproxy engine unreachable — body left unchanged");
+                }
             } else {
                 updated = updated.withBody(anon);
             }
@@ -297,9 +315,14 @@ public class AnonproxyExtension implements BurpExtension, HttpHandler, ContextMe
                     case 't': out.append('\t'); break;
                     case '"': out.append('"'); break;
                     case '\\': out.append('\\'); break;
+                    case 'b': out.append('\b'); break;
+                    case 'f': out.append('\f'); break;
                     case 'u':
-                        out.append((char) Integer.parseInt(json.substring(k + 1, k + 5), 16));
-                        k += 4; break;
+                        if (k + 5 <= json.length()) {
+                            out.append((char) Integer.parseInt(json.substring(k + 1, k + 5), 16));
+                            k += 4;
+                        }
+                        break;
                     default: out.append(n);
                 }
             } else if (c == '"') {
@@ -335,39 +358,50 @@ public class AnonproxyExtension implements BurpExtension, HttpHandler, ContextMe
     }
 
     private void copyAnonymized(ContextMenuEvent event) {
-        int items = 0;
+        List<String> chunks = new ArrayList<>();
+        boolean failed = false;
         if (event.messageEditorRequestResponse().isPresent()) {
             var mer = event.messageEditorRequestResponse().get();
             if (mer.requestResponse().request() != null) {
-                copyAnonymize(mer.requestResponse().request().toString());
-                items++;
+                String anon = call("/anonproxy/anonymize",
+                        mer.requestResponse().request().toString(), true);
+                if (anon == null) failed = true;
+                else chunks.add(anon);
             }
-            if (mer.requestResponse().response() != null) {
-                copyAnonymize(mer.requestResponse().response().toString());
-                items++;
+            if (!failed && mer.requestResponse().response() != null) {
+                String anon = call("/anonproxy/anonymize",
+                        mer.requestResponse().response().toString(), true);
+                if (anon == null) failed = true;
+                else chunks.add(anon);
             }
         }
         for (var rr : event.selectedRequestResponses()) {
-            copyAnonymize(rr.request().toString());
-            if (rr.response() != null) {
-                copyAnonymize(rr.response().toString());
+            if (failed) break;
+            String reqAnon = call("/anonproxy/anonymize", rr.request().toString(), true);
+            if (reqAnon == null) {
+                failed = true;
+                break;
             }
-            items++;
+            chunks.add(reqAnon);
+            if (rr.response() != null) {
+                String respAnon = call("/anonproxy/anonymize", rr.response().toString(), true);
+                if (respAnon == null) {
+                    failed = true;
+                    break;
+                }
+                chunks.add(respAnon);
+            }
         }
-        log.logToOutput("copied " + items + " anonymized item(s) to clipboard "
-                + "(engagement=" + engagement + ")");
-    }
-
-    private void copyAnonymize(String httpText) {
-        String anon = call("/anonproxy/anonymize", httpText, true);
         String result;
-        if (anon != null) {
-            result = anon;
-        } else {
+        if (failed || chunks.isEmpty()) {
             // engine unreachable: fail CLOSED — never place unredacted
             // traffic on a clipboard under an "anonymized" label.
             log.logToError("clipboard NOT populated (engine error) — see Errors tab");
             result = "[ANONPROXY: engine error — nothing copied]";
+        } else {
+            result = String.join("\n\n---\n\n", chunks);
+            log.logToOutput("copied " + chunks.size() + " anonymized message(s) to clipboard "
+                    + "(engagement=" + engagement + ")");
         }
         var selection = new StringSelection(result);
         Toolkit.getDefaultToolkit().getSystemClipboard().setContents(selection, null);

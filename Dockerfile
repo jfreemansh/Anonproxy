@@ -11,9 +11,13 @@ RUN pip install --no-cache-dir .
 
 # vault lives here; mount a volume to persist mappings across restarts
 ENV ANONPROXY_VAULT_DIR=/data/vaults
+RUN useradd -r -u 10001 -m anonproxy && mkdir -p /data/vaults && chown -R anonproxy:anonproxy /data/vaults /app
 VOLUME ["/data/vaults"]
 
+USER anonproxy
 EXPOSE 8099
 # bind to all interfaces *inside* the container; compose maps it to 127.0.0.1 only
 ENV HOST=0.0.0.0
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/anonproxy/health', timeout=2)" || exit 1
 CMD ["python", "-m", "anonproxy", "serve"]

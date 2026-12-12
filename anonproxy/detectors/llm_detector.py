@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import TYPE_CHECKING
 
 try:
@@ -39,8 +40,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("anonproxy.llm")
 
 _SYSTEM = """You are a PII/infrastructure detector for penetration-test data.
-Return ONLY a JSON array. Each element: {"text": <exact substring>, "type": <TYPE>}.
-
 Return ONLY JSON of shape {"entities":[{"text": "...", "type": "..."}]}.
 
 Detect and label these context-dependent entities:
@@ -58,7 +57,7 @@ Do NOT flag (these must stay so the AI can still help):
 - CVE ids, tool names (nmap, mimikatz, bloodhound), protocols (SMB, LDAP), ports
 - generic English words
 
-Return the exact substring as it appears. If nothing qualifies, return [].
+Return the exact substring as it appears. If nothing qualifies, return {"entities":[]}.
 No prose, no markdown — a single JSON object per the schema."""
 
 
@@ -87,6 +86,7 @@ class LLMDetector:
     def __init__(self, settings):
         self.settings = settings
         self._available: bool | None = None
+        self._unavail_at: float = 0.0
         self._schema_ok: bool | None = None   # None=untried, False=fell back
         self._model: str | None = None     # effective model actually used
         self._tags: list[str] = []
@@ -112,8 +112,12 @@ class LLMDetector:
         if not self.settings.llm_enabled or httpx is None:
             self._reason = "LLM disabled" if httpx else "httpx missing"
             return False
-        if self._available is not None:
-            return self._available
+        if self._available is True:
+            return True
+        # Re-probe Ollama after 30s if it was down at startup, so starting
+        # Ollama mid-session recovers without restarting Anonproxy.
+        if self._available is False and (time.monotonic() - self._unavail_at) < 30.0:
+            return False
 
         try:
             r = httpx.get(f"{self.settings.ollama_host}/api/tags", timeout=3.0)
@@ -121,12 +125,14 @@ class LLMDetector:
             self._tags = [m.get("name", "") for m in r.json().get("models", [])]
         except Exception:
             self._available = False
+            self._unavail_at = time.monotonic()
             self._reason = f"Ollama unreachable at {self.settings.ollama_host}"
             log.warning("%s — running regex-only", self._reason)
             return False
 
         if not self._tags:
             self._available = False
+            self._unavail_at = time.monotonic()
             self._reason = ("no models installed — run "
                             f"`ollama pull {self.settings.ollama_model}`")
             log.warning("Ollama has %s — running regex-only", self._reason)
@@ -163,15 +169,9 @@ class LLMDetector:
         }
 
     def _chunks(self, text: str):
-        size = self.settings.llm_chunk_size
-        overlap = self.settings.llm_chunk_overlap
-        if len(text) <= size:
-            yield text
-            return
-        start = 0
-        while start < len(text):
-            yield text[start:start + size]
-            start += size - overlap
+        from . import chunk_text
+        yield from chunk_text(text, self.settings.llm_chunk_size,
+                              self.settings.llm_chunk_overlap)
 
     def _query(self, chunk: str) -> list[tuple[str, str]]:
         use_schema = self._schema_ok is not False

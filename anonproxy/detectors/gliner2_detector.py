@@ -12,6 +12,7 @@ Uses the separate ``gliner2`` library (different API from the original GLiNER):
 from __future__ import annotations
 
 import logging
+import threading
 
 log = logging.getLogger("anonproxy.detectors.gliner2")
 
@@ -45,19 +46,29 @@ class Gliner2Detector:
     def __init__(self, settings):
         self.settings = settings
         self._model = None
+        self._load_failed = False
+        self._lock = threading.Lock()
         self._reason = ""
 
     def _load(self):
-        if self._model is None:
-            from gliner2 import GLiNER2  # lazy: optional dependency
-            self._model = GLiNER2.from_pretrained(self.settings.gliner2_model)
+        if self._model is not None:
+            return
+        with self._lock:
+            if self._model is None:
+                from gliner2 import GLiNER2  # lazy: optional dependency
+                self._model = GLiNER2.from_pretrained(self.settings.gliner2_model)
 
     def available(self) -> bool:
+        if self._model is not None:
+            return True
+        if self._load_failed:
+            return False
         try:
             self._load()
             self._reason = f"using {self.settings.gliner2_model}"
             return True
         except Exception as e:
+            self._load_failed = True
             self._reason = f"unavailable ({e}); pip install 'anonproxy[gliner2]'"
             return False
 
@@ -77,10 +88,16 @@ class Gliner2Detector:
             for label, values in entities.items():
                 etype = _LABEL_MAP.get(str(label).lower(), "OTHER")
                 for value in values:
-                    v = value.get("text", "") if isinstance(value, dict) else str(value)
+                    if isinstance(value, dict):
+                        v = value.get("text", "")
+                        score = float(value.get("score", value.get("confidence", 0.9)))
+                    else:
+                        v = str(value)
+                        score = 0.9
                     if v and v not in seen:
                         seen.add(v)
-                        out.append(Match(text=v, entity_type=etype, source="gliner2"))
+                        out.append(Match(text=v, entity_type=etype,
+                                         source="gliner2", confidence=score))
         return out
 
     def status(self) -> dict:

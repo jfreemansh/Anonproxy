@@ -17,11 +17,16 @@ import html
 import json
 
 
-def render_page(engagement: str, token_required: bool) -> str:
+def render_page(engagement: str, token_required: bool, *,
+                off_loopback: bool = False, csp_nonce: str = "") -> str:
     # token (if any) is read from the page URL ?token=... and forwarded as a
     # header on the data fetch, so it never needs to be embedded server-side.
-    return _PAGE.replace("__ENGAGEMENT__", html.escape(engagement)) \
-                .replace("__TOKEN_REQUIRED__", json.dumps(token_required))
+    nonce_attr = f' nonce="{html.escape(csp_nonce)}"' if csp_nonce else ""
+    return (_PAGE.replace("__ENGAGEMENT_JS__", json.dumps(engagement))
+                 .replace("__ENGAGEMENT__", html.escape(engagement))
+                 .replace("__TOKEN_REQUIRED__", json.dumps(token_required))
+                 .replace("__OFF_LOOPBACK__", json.dumps(bool(off_loopback)))
+                 .replace("__NONCE_ATTR__", nonce_attr))
 
 
 _PAGE = r"""<!doctype html>
@@ -61,9 +66,16 @@ _PAGE = r"""<!doctype html>
   .muted { color: #6e7681; }
   .lowconf { color: #d29922; }
   .err { color: #ff7b72; padding: 20px; }
+  .warn-banner { display: none; background: #3d1d1d; border-bottom: 1px solid #f85149;
+                 color: #ffdcd7; padding: 10px 20px; font-weight: 600; }
+  .warn-banner.show { display: block; }
 </style>
 </head>
 <body>
+<div id="loopback-warn" class="warn-banner">
+  ⚠ Off-loopback access detected: this audit page exposes real client secrets.
+  Bind to 127.0.0.1 (reach remote hosts over an SSH tunnel) and set ANONPROXY_API_TOKEN.
+</div>
 <header>
   <h1>🛡️ Anonproxy audit</h1>
   <span class="eng">engagement: <b>__ENGAGEMENT__</b></span>
@@ -89,8 +101,13 @@ _PAGE = r"""<!doctype html>
 </table>
 <div id="error" class="err"></div>
 
-<script>
+<script__NONCE_ATTR__>
 const TOKEN_REQUIRED = __TOKEN_REQUIRED__;
+const SERVER_OFF_LOOPBACK = __OFF_LOOPBACK__;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+if (SERVER_OFF_LOOPBACK || !LOOPBACK_HOSTS.has(location.hostname)) {
+  document.getElementById("loopback-warn").classList.add("show");
+}
 // token via ?token= (legacy) or #token= (preferred — fragments are never sent
 // to the server, so they stay out of access logs; they do land in history
 // either way, so clear the URL after reading)
@@ -100,7 +117,11 @@ if (!token && location.hash.startsWith("#token=")) {
   try { token = decodeURIComponent(location.hash.slice("#token=".length)); }
   catch { token = location.hash.slice("#token=".length); }
 }
-if (token) history.replaceState(null, "", location.pathname + location.search);
+if (token) {
+  params.delete("token");
+  const qs = params.toString();
+  history.replaceState(null, "", location.pathname + (qs ? "?" + qs : ""));
+}
 let data = [], sortKey = "entity_type", sortAsc = true, timer = null;
 
 function headers() {
@@ -177,19 +198,22 @@ function render() {
 function esc(s){return (s||"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
 
 function toCSV() {
-  const head = "entity_type,original,surrogate\n";
+  const head = "entity_type,original,surrogate,confidence\n";
   const body = data.map(d =>
-    [d.entity_type, d.original, d.surrogate]
+    [d.entity_type, d.original, d.surrogate, Number(d.confidence ?? 1).toFixed(2)]
       .map(v => '"'+(v||"").replace(/"/g,'""')+'"').join(",")).join("\n");
   const blob = new Blob([head+body], {type:"text/csv"});
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "anonproxy-__ENGAGEMENT__.csv";
+  a.href = url;
+  a.download = "anonproxy-" + __ENGAGEMENT_JS__ + ".csv";
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 document.getElementById("q").oninput = render;
 document.getElementById("type").onchange = render;
+document.getElementById("lowonly").onchange = render;
 document.getElementById("refresh").onclick = load;
 document.getElementById("csv").onclick = toCSV;
 document.getElementById("auto").onchange = e => {

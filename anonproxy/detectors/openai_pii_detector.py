@@ -12,6 +12,7 @@ trending (e.g. ``Open-OSS/privacy-filter``); only load from ``openai/privacy-fil
 from __future__ import annotations
 
 import logging
+import threading
 
 log = logging.getLogger("anonproxy.detectors.openai_pii")
 
@@ -35,24 +36,34 @@ class OpenAIPrivacyFilterDetector:
     def __init__(self, settings):
         self.settings = settings
         self._pipe = None
+        self._load_failed = False
+        self._lock = threading.Lock()
         self._reason = ""
 
     def _load(self):
-        if self._pipe is None:
-            model = self.settings.openai_pii_model
-            if not model.startswith("openai/"):
-                log.warning("openai_pii_model %r is not in the official 'openai/' "
-                            "namespace — verify it is not a typosquat", model)
-            from transformers import pipeline  # lazy: optional dependency
-            self._pipe = pipeline("token-classification", model=model,
-                                  aggregation_strategy="simple")
+        if self._pipe is not None:
+            return
+        with self._lock:
+            if self._pipe is None:
+                model = self.settings.openai_pii_model
+                if not model.startswith("openai/"):
+                    log.warning("openai_pii_model %r is not in the official 'openai/' "
+                                "namespace — verify it is not a typosquat", model)
+                from transformers import pipeline  # lazy: optional dependency
+                self._pipe = pipeline("token-classification", model=model,
+                                      aggregation_strategy="simple")
 
     def available(self) -> bool:
+        if self._pipe is not None:
+            return True
+        if self._load_failed:
+            return False
         try:
             self._load()
             self._reason = f"using {self.settings.openai_pii_model}"
             return True
         except Exception as e:
+            self._load_failed = True
             self._reason = f"unavailable ({e}); pip install 'anonproxy[openai-pii]'"
             return False
 

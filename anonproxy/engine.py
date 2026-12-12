@@ -13,8 +13,11 @@ Three things make this more reliable than match/replace:
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import threading
+from collections import OrderedDict
 from typing import Optional
 from urllib.parse import unquote
 
@@ -81,70 +84,101 @@ class Engine:
         # per-original detection confidence (regex/scope=1.0, backends=model
         # score) — surfaced through export()/audit so risky redactions stand out
         self._confidence: dict[str, float] = {}
+        # Bounded LRU cache for repeated tool output / conversation history turns:
+        # (sha256(text), contextual, detector_chain_sig) -> (entities, from_regex).
+        # Consistency rescan still runs on every hit so newly-vaulted entities
+        # are always caught even in previously-seen messages.
+        self._detect_cache: OrderedDict[
+            tuple[bytes, bool, tuple[int, ...]],
+            tuple[dict[str, str], set[str]],
+        ] = OrderedDict()
+        self._cache_lock = threading.Lock()
+        self._cache_max = 512
 
     def detector_failures(self) -> dict[str, int]:
         return dict(self._detector_failures)
 
     # -- detection ----------------------------------------------------------
     def _detect(self, text: str, contextual: bool) -> dict[str, str]:
-        entities: dict[str, str] = {}
-        from_regex: set[str] = set()
+        det_sig = tuple(id(d) for d in self.detectors)
+        cache_key = (hashlib.sha256(text.encode()).digest(), contextual, det_sig)
+        with self._cache_lock:
+            cached = self._detect_cache.get(cache_key)
+            if cached is not None:
+                self._detect_cache.move_to_end(cache_key)
+                entities = dict(cached[0])
+                from_regex = set(cached[1])
+            else:
+                entities = {}
+                from_regex = set()
 
-        # A URL-encoded delimiter (e.g. `%7C` for `|` in a Set-Cookie value)
-        # leaves an alnum byte glued directly onto the next token, defeating
-        # every \b-anchored floor rule (a hash right after `%7C` never matches
-        # \b[0-9a-fA-F]{64}\b, since there's no boundary between the "C" and
-        # the hash). Decode once, up front, and re-run floor detectors against
-        # it too — only pulling in matches whose exact text also appears
-        # verbatim in the raw text, so this only rescues values unaffected by
-        # decoding (hashes, tokens), not ones that change under it (passwords
-        # with encoded punctuation, which the CREDENTIAL regex handles directly).
-        decoded = unquote(text) if "%" in text else text
+        if cached is None:
+            # A URL-encoded delimiter (e.g. `%7C` for `|` in a Set-Cookie value)
+            # leaves an alnum byte glued directly onto the next token, defeating
+            # every \b-anchored floor rule (a hash right after `%7C` never matches
+            # \b[0-9a-fA-F]{64}\b, since there's no boundary between the "C" and
+            # the hash). Decode once, up front, and re-run floor detectors against
+            # it too — only pulling in matches whose exact text also appears
+            # verbatim in the raw text, so this only rescues values unaffected by
+            # decoding (hashes, tokens), not ones that change under it (passwords
+            # with encoded punctuation, which the CREDENTIAL regex handles directly).
+            decoded = unquote(text) if "%" in text else text
+            had_failure = False
 
-        # 1) deterministic floor (regex + scope seed) — trusted, wins for type
-        for det in self.detectors:
-            if not getattr(det, "floor", False):
-                continue
-            try:
-                matches = det.detect(text)
-                if decoded != text:
-                    matches = list(matches) + list(det.detect(decoded))
-            except Exception as e:
-                log.warning("floor detector %r failed: %s", det.name, e)
-                self._detector_failures[det.name] = self._detector_failures.get(det.name, 0) + 1
-                continue
-            for m in matches:
-                if m.text not in text:
-                    continue  # only found via the decoded copy; doesn't exist raw
-                entities[m.text] = m.entity_type
-                from_regex.add(m.text)
-                self._confidence[m.text] = 1.0
-
-        # 2) contextual backends (ollama / gliner / piiranha / anonymizer-slm)
-        if contextual:
+            # 1) deterministic floor (regex + scope seed) — trusted, wins for type
             for det in self.detectors:
-                if getattr(det, "floor", False):
+                if not getattr(det, "floor", False):
                     continue
                 try:
-                    if not det.available():
-                        continue
                     matches = det.detect(text)
+                    if decoded != text:
+                        matches = list(matches) + list(det.detect(decoded))
                 except Exception as e:
-                    log.warning("detector %r failed: %s", det.name, e)
+                    log.warning("floor detector %r failed: %s", det.name, e)
                     self._detector_failures[det.name] = self._detector_failures.get(det.name, 0) + 1
+                    had_failure = True
                     continue
                 for m in matches:
-                    if entities.get(m.text) in _REGEX_WINS:
-                        continue   # regex type is more precise for structured data
-                    if _TIMELIKE.match(m.text):
-                        continue   # timestamp/duration, not an entity
+                    if m.text not in text:
+                        continue  # only found via the decoded copy; doesn't exist raw
                     entities[m.text] = m.entity_type
-                    self._confidence[m.text] = float(m.confidence)
+                    from_regex.add(m.text)
+                    self._confidence[m.text] = 1.0
+
+            # 2) contextual backends (ollama / gliner / piiranha / anonymizer-slm)
+            if contextual:
+                for det in self.detectors:
+                    if getattr(det, "floor", False):
+                        continue
+                    try:
+                        if not det.available():
+                            continue
+                        matches = det.detect(text)
+                    except Exception as e:
+                        log.warning("detector %r failed: %s", det.name, e)
+                        self._detector_failures[det.name] = self._detector_failures.get(det.name, 0) + 1
+                        had_failure = True
+                        continue
+                    for m in matches:
+                        if entities.get(m.text) in _REGEX_WINS:
+                            continue   # regex type is more precise for structured data
+                        if _TIMELIKE.match(m.text):
+                            continue   # timestamp/duration, not an entity
+                        entities[m.text] = m.entity_type
+                        self._confidence[m.text] = float(m.confidence)
+
+            # Never cache a degraded detection pass (e.g. a transient detector error)
+            if not had_failure:
+                with self._cache_lock:
+                    self._detect_cache[cache_key] = (dict(entities), set(from_regex))
+                    if len(self._detect_cache) > self._cache_max:
+                        self._detect_cache.popitem(last=False)
 
         # 3) consistency rescan: anything the vault already knows, re-catch it now
         for original, etype in self.vault.known_originals():
             if original in text and original not in entities:
                 entities[original] = etype
+                from_regex.add(original)  # already trusted in vault; bypass min_len floor
 
         # 4) prefer precise floor spans over a broader wrapper a model produced
         #    ("PHPSESSID=<tok>" -> keep "<tok>", preserve the cookie name).
@@ -197,10 +231,7 @@ class Engine:
         if not entities:
             return text
 
-        surrogate_map: dict[str, str] = {}
-        for original, etype in entities.items():
-            surrogate, _ = self.vault.get_or_create(original, etype)
-            surrogate_map[original] = surrogate
+        surrogate_map = self.vault.get_or_create_many(list(entities.items()))
 
         # single left-to-right pass, longest original first. Each original is
         # guarded with word boundaries on any alphanumeric edge so a short term

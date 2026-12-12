@@ -114,7 +114,7 @@ def main(argv=None) -> int:
     envp.add_argument("profile", nargs="?", default=None)
     envp.add_argument("--copy", action="store_true", dest="do_copy")
     mcpp = sub.add_parser("mcp", help="wrap an MCP stdio server (host -- server)")
-    mcpp.add_argument("cmd", nargs=argparse.REMAINDER, metavar="COMMAND")
+    mcpp.add_argument("mcp_cmd", nargs=argparse.REMAINDER, metavar="COMMAND")
 
     closep = sub.add_parser("close", help="export mappings to evidence files + wipe vault")
     closep.add_argument("profile", nargs="?", default=None)
@@ -218,7 +218,10 @@ def main(argv=None) -> int:
         if getattr(args, "host", None):
             settings.host = args.host
         if args.daemon:
-            return _spawn_daemon(["up", prof.name], settings)
+            child_argv = ["up", prof.name]
+            if getattr(args, "host", None):
+                child_argv.extend(["--host", args.host])
+            return _spawn_daemon(child_argv, settings)
         _print_banner(settings)
         _serve(settings)
         return 0
@@ -243,7 +246,10 @@ def main(argv=None) -> int:
 
     if args.cmd == "mcp":
         from . import mcp_wrapper
-        sys.exit(mcp_wrapper.main(args.cmd, settings))
+        mcp_argv = list(args.mcp_cmd)
+        if mcp_argv and mcp_argv[0] == "--":
+            mcp_argv = mcp_argv[1:]
+        return mcp_wrapper.main(mcp_argv, settings)
 
     if args.cmd == "close":
         prof = _resolve_profile(args.profile)
@@ -292,32 +298,35 @@ def main(argv=None) -> int:
         return 0
 
     engine = Engine(settings=settings)
-    if args.cmd == "anon":
-        sys.stdout.write(engine.anonymize(sys.stdin.read()))
-    elif args.cmd == "deanon":
-        sys.stdout.write(engine.deanonymize(sys.stdin.read()))
-    elif args.cmd == "stats":
-        print(json.dumps(engine.stats(), indent=2))
-    elif args.cmd == "export":
-        print(json.dumps(engine.export(), indent=2))
-    elif args.cmd == "vault-prune":
-        rows = engine.export()
-        picked = [r["original"] for r in rows
-                  if (args.etype is None or r["entity_type"] == args.etype)
-                  and (args.contains is None or args.contains in r["original"])]
-        if not picked:
-            print("nothing matches the given filters")
-            return 0
-        by_orig = {r["original"]: r for r in rows}
-        for original in picked:
-            r = by_orig[original]
-            print(f"  {r['entity_type']:12} {original[:72]!r}")
-        if not args.yes:
-            print(f"\n{len(picked)} mapping(s) matched — re-run with --yes to delete")
-            return 0
-        gone = engine.vault.delete_originals(picked)
-        print(f"deleted {len(gone)} mapping(s) from "
-              f"engagement {settings.engagement_id!r}")
+    try:
+        if args.cmd == "anon":
+            sys.stdout.write(engine.anonymize(sys.stdin.read()))
+        elif args.cmd == "deanon":
+            sys.stdout.write(engine.deanonymize(sys.stdin.read()))
+        elif args.cmd == "stats":
+            print(json.dumps(engine.stats(), indent=2))
+        elif args.cmd == "export":
+            print(json.dumps(engine.export(), indent=2))
+        elif args.cmd == "vault-prune":
+            rows = engine.export()
+            picked = [r["original"] for r in rows
+                      if (args.etype is None or r["entity_type"] == args.etype)
+                      and (args.contains is None or args.contains in r["original"])]
+            if not picked:
+                print("nothing matches the given filters")
+                return 0
+            by_orig = {r["original"]: r for r in rows}
+            for original in picked:
+                r = by_orig[original]
+                print(f"  {r['entity_type']:12} {original[:72]!r}")
+            if not args.yes:
+                print(f"\n{len(picked)} mapping(s) matched — re-run with --yes to delete")
+                return 0
+            gone = engine.vault.delete_originals(picked)
+            print(f"deleted {len(gone)} mapping(s) from "
+                  f"engagement {settings.engagement_id!r}")
+    finally:
+        engine.vault.close()
     return 0
 
 
@@ -330,14 +339,16 @@ def _print_banner(settings) -> None:
           f"{settings.host}:{settings.port}/v1", file=sys.stderr)
 
 
-def _looks_like_anonproxy_engine(host: str, port: int) -> bool:
+def _looks_like_anonproxy_engine(host: str, port: int, token: str = "") -> bool:
     """True when something answering on {host}:{port} fingerprints as our
     own engine (the /anonproxy/health payload carries `engagement`)."""
     import json
     import urllib.request
     try:
-        with urllib.request.urlopen(
-                f"http://{host}:{port}/anonproxy/health", timeout=2.0) as r:
+        headers = {"X-Anonproxy-Token": token} if token else {}
+        req = urllib.request.Request(
+            f"http://{host}:{port}/anonproxy/health", headers=headers)
+        with urllib.request.urlopen(req, timeout=2.0) as r:
             return "engagement" in json.load(r)
     except Exception:
         return False
@@ -345,8 +356,9 @@ def _looks_like_anonproxy_engine(host: str, port: int) -> bool:
 
 def _preempt_stale_engine(settings) -> None:
     """Self-heal a crashed-parent orphan: if the port we want is held by a
-    process that fingerprints as an anonproxy engine, kill it and take over,
-    instead of failing Start with 'address already in use' forever."""
+    process that fingerprints as an anonproxy engine, stop it cleanly (SIGTERM
+    first so encrypted vaults seal, SIGKILL only if it refuses to exit) and
+    take over instead of failing Start with 'address already in use'."""
     import socket
     import time as _time
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -356,7 +368,8 @@ def _preempt_stale_engine(settings) -> None:
             return                      # port free — nothing to do
         except OSError:
             pass
-    if not _looks_like_anonproxy_engine(settings.host, settings.port):
+    if not _looks_like_anonproxy_engine(settings.host, settings.port,
+                                        settings.engine_api_token):
         return                          # foreign service — fail normally
     import signal
     import subprocess
@@ -365,14 +378,17 @@ def _preempt_stale_engine(settings) -> None:
     pids = subprocess.run(
         ["lsof", "-ti", f"tcp:{settings.port}", "-sTCP:LISTEN"],
         capture_output=True, text=True).stdout.split()
+    targets: list[int] = []
     for pid in pids:
         try:
-            if int(pid) == os.getpid():
+            p_int = int(pid)
+            if p_int == os.getpid():
                 continue            # belt and braces — never self-kill
-            os.kill(int(pid), signal.SIGKILL)
+            os.kill(p_int, signal.SIGTERM)
+            targets.append(p_int)
         except (ValueError, ProcessLookupError, PermissionError):
             pass
-    for _ in range(30):                 # up to ~3s for the kernel to release
+    for i in range(30):                 # up to ~3s for clean exit; SIGKILL at 2s
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
                 s.bind((settings.host, settings.port))
@@ -380,6 +396,12 @@ def _preempt_stale_engine(settings) -> None:
                 return
             except OSError:
                 pass
+        if i == 20:
+            for p_int in targets:
+                try:
+                    os.kill(p_int, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
         _time.sleep(0.1)
 
 

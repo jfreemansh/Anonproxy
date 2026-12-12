@@ -31,9 +31,15 @@ _rule("TOKEN", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}
 _rule("TOKEN", r"\b(?:AKIA|ASIA|AIDA|AROA|AGPA|AIPA|ANPA|ANVA|APKA)[A-Z0-9]{16}\b")    # AWS key id
 _rule("TOKEN", r"\bAIza[0-9A-Za-z_-]{35}\b")                                            # Google API
 _rule("TOKEN", r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b")                          # GitHub PAT
+_rule("TOKEN", r"\bgithub_pat_[A-Za-z0-9_]{22,}\b")                                     # GitHub fine-grained PAT
 _rule("TOKEN", r"\bglpat-[A-Za-z0-9_-]{20}\b")                                          # GitLab PAT
+_rule("TOKEN", r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")                                        # Anthropic API
+_rule("TOKEN", r"\bsk-proj-[A-Za-z0-9_-]{20,}\b")                                       # OpenAI API
+_rule("TOKEN", r"\bhf_[A-Za-z0-9]{20,}\b")                                              # HuggingFace
 _rule("TOKEN", r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b")                       # Stripe
 _rule("TOKEN", r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")                                      # Slack
+# Full PEM private key block first, with header-only fallback for truncated dumps
+_rule("TOKEN", r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----")
 _rule("TOKEN", r"-----BEGIN [A-Z ]*PRIVATE KEY-----")                                    # PEM marker
 
 # --- Web app: auth headers & session cookies (high specificity, declare early) ---
@@ -77,7 +83,12 @@ _rule("MAC_ADDRESS", r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
 # CIDR before bare IP
 _rule("CIDR", r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)/\d{1,2}\b")
 _rule("IP_ADDRESS", r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
-# IPv6 (loose but anchored on multiple hextet colons)
+# IPv6 (full and ::-compressed forms; filtered by _ipv6_plausible)
+_rule(
+    "IP_ADDRESS",
+    r"(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{1,4}:){1,6}:"
+    r"(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?(?![0-9a-fA-F:])",
+)
 _rule("IP_ADDRESS", r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b")
 
 
@@ -109,7 +120,7 @@ _rule(
     r"local|corp|lan|internal|intra|intranet|home|test|example|localdomain|"
     # generic TLDs common on engagements
     r"com|net|org|io|ai|app|dev|cloud|tech|xyz|online|site|store|info|biz|co|"
-    r"gov|edu|mil|int|me|tv|gg|sh|so|to|cc|io|id|"
+    r"gov|edu|mil|int|me|tv|gg|sh|so|to|cc|id|"
     # country TLDs
     r"uk|de|fr|es|pt|nl|br|eu|cz|sk|us|ca|au|nz|jp|cn|ru|in|ch|at|be|se|no|dk|"
     r"fi|it|pl|ie|gr|hu|ro|ua|kr|sg|hk|za|mx|ar|cl|tr|il|ae|sa"
@@ -141,6 +152,10 @@ _rule("USERNAME",
 # a form-urlencoded body (no whitespace anywhere) swallows every remaining
 # field on the line as one "credential", which then collides with whatever
 # else matched further down and gets silently dropped as "overlapping".
+# JSON-quoted credentials ("password": "secret", "api_key": "...")
+_rule("CREDENTIAL",
+      r'(?i)"(?:password|passwd|pwd|pass|secret|api[_-]?key|token)"\s*:\s*"([^"\\\r\n]{6,})"',
+      group=1)
 _rule("CREDENTIAL",
       r"(?i)(?:password|passwd|pwd|pass|secret|api[_-]?key|token)\s*[:=]\s*"
       r"([^\s&\\']{6,})", group=1)

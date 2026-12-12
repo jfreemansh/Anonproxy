@@ -18,3 +18,22 @@ jobs:
         run: ruff check anonproxy tests scripts/benchmark_roundtrip.py
       - name: Tests
         run: python -m pytest -q
+
+  burp-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+      - name: Build Burp extension JAR
+        working-directory: burp
+        run: gradle jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anonproxy-burp-jar
+          path: burp/build/libs/anonproxy-burp-*.jar

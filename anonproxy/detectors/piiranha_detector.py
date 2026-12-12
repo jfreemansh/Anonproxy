@@ -10,6 +10,7 @@ identity PII. Optional dependency:
 from __future__ import annotations
 
 import logging
+import threading
 
 log = logging.getLogger("anonproxy.detectors.piiranha")
 
@@ -40,21 +41,31 @@ class PiiranhaDetector:
     def __init__(self, settings):
         self.settings = settings
         self._pipe = None
+        self._load_failed = False
+        self._lock = threading.Lock()
         self._reason = ""
 
     def _load(self):
-        if self._pipe is None:
-            from transformers import pipeline  # lazy: optional dependency
-            self._pipe = pipeline(
-                "token-classification", model=self.settings.piiranha_model,
-                aggregation_strategy="simple")
+        if self._pipe is not None:
+            return
+        with self._lock:
+            if self._pipe is None:
+                from transformers import pipeline  # lazy: optional dependency
+                self._pipe = pipeline(
+                    "token-classification", model=self.settings.piiranha_model,
+                    aggregation_strategy="simple")
 
     def available(self) -> bool:
+        if self._pipe is not None:
+            return True
+        if self._load_failed:
+            return False
         try:
             self._load()
             self._reason = f"using {self.settings.piiranha_model}"
             return True
         except Exception as e:
+            self._load_failed = True
             self._reason = f"unavailable ({e}); pip install 'anonproxy[piiranha]'"
             return False
 

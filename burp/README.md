@@ -32,23 +32,19 @@ at runtime.)
 
 1. Start the engine:  `python -m anonproxy serve --engagement acme-2026`
 2. Burp → Extensions → Add → Extension type **Java** → select the jar.
-3. Configure via environment variables before launching Burp:
-
-   | Variable | Default | Meaning |
-   |---|---|---|
-   Configuration precedence: JVM system property > environment variable > default.
-Burp launched from the Dock does not inherit your shell env — prefer system
-properties via your launcher/vmoptions (`-Danonproxy.engine=…`,
-`-Danonproxy.engagement=acme-2026`, `-Danonproxy.token=…`) or
-`launchctl setenv ENGAGEMENT_ID …`.
+3. Configure via JVM system properties or environment variables before launching Burp.
+   Precedence: JVM system property > environment variable > default.
+   Burp launched from the Dock does not inherit your shell env — prefer system
+   properties via your launcher/vmoptions (`-Danonproxy.engine=…`,
+   `-Danonproxy.engagement=acme-2026`, `-Danonproxy.token=…`,
+   `-Danonproxy.strict=true`) or `launchctl setenv ENGAGEMENT_ID …`.
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `ANONPROXY_ENGINE` / `anonproxy.engine` | `http://127.0.0.1:8099` | engine API base URL |
-| `ENGAGEMENT_ID` / `anonproxy.engagement` | `default` | vault isolation per client |
-| `ANONPROXY_API_TOKEN` / `anonproxy.token` | *(empty)* | engine API auth token |
-   | `ENGAGEMENT_ID` | `default` | vault to use (must match the proxy) |
-   | `ANONPROXY_API_TOKEN` | *(empty)* | sent as `X-Anonproxy-Token` if set |
+| `ENGAGEMENT_ID` / `anonproxy.engagement` | *(follows engine)* | vault isolation per client (falls back to `default` if engine unreachable) |
+| `ANONPROXY_API_TOKEN` / `anonproxy.token` | *(empty)* | sent as `X-Anonproxy-Token` (including on `/anonproxy/health`) |
+| `ANONPROXY_STRICT` / `anonproxy.strict` | `false` | fail closed: strip `Cookie` and withhold body if engine is unreachable |
 
 ## Use
 
@@ -92,9 +88,10 @@ independently, each restoring correctly.
 ## Context menu: Copy anonymized to clipboard
 
 Right-click any request/response (Proxy history, Repeater, an editor) and
-choose **Anonproxy: Copy anonymized to clipboard** — the full HTTP text
-lands on your clipboard with real values replaced by engagement
-surrogates, ready to paste into claude.ai, ChatGPT, a ticket, wherever.
+choose **Anonproxy: Copy anonymized to clipboard** — all selected requests and
+responses are concatenated (separated by `---`) and placed on your clipboard
+with real values replaced by engagement surrogates, ready to paste into
+claude.ai, ChatGPT, a ticket, wherever.
 Fail-closed: if the engine is unreachable, nothing is copied.
 
 ## Engagement: follows the engine

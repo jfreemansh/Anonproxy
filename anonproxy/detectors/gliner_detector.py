@@ -10,6 +10,7 @@ without training. Optional dependency:
 from __future__ import annotations
 
 import logging
+import threading
 
 log = logging.getLogger("anonproxy.detectors.gliner")
 
@@ -36,20 +37,30 @@ class GlinerDetector:
     def __init__(self, settings):
         self.settings = settings
         self._model = None
+        self._load_failed = False
+        self._lock = threading.Lock()
         self._reason = ""
         self.labels = _DEFAULT_LABELS
 
     def _load(self):
-        if self._model is None:
-            from gliner import GLiNER  # lazy: optional dependency
-            self._model = GLiNER.from_pretrained(self.settings.gliner_model)
+        if self._model is not None:
+            return
+        with self._lock:
+            if self._model is None:
+                from gliner import GLiNER  # lazy: optional dependency
+                self._model = GLiNER.from_pretrained(self.settings.gliner_model)
 
     def available(self) -> bool:
+        if self._model is not None:
+            return True
+        if self._load_failed:
+            return False
         try:
             self._load()
             self._reason = f"using {self.settings.gliner_model}"
             return True
         except Exception as e:
+            self._load_failed = True
             self._reason = f"unavailable ({e}); pip install 'anonproxy[gliner]'"
             return False
 

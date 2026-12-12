@@ -26,6 +26,7 @@ import hmac
 import json
 import logging
 import re
+import secrets
 from contextlib import asynccontextmanager
 
 import httpx
@@ -86,6 +87,9 @@ def create_app(settings: Settings | None = None,
     async def lifespan(_app: FastAPI):
         yield
         await client.aclose()
+        for eng in list(engines.values()):
+            eng.vault.close()
+        engines.clear()
 
     app = FastAPI(title="Anonproxy", version="0.2.1", lifespan=lifespan)
     # exposed for tests/introspection: live engagement -> Engine cache
@@ -101,7 +105,8 @@ def create_app(settings: Settings | None = None,
                 # FIFO eviction; disk-backed vaults reload on next use, and
                 # ephemeral vaults simply drop — either way bounded.
                 oldest = next(iter(engines))
-                del engines[oldest]
+                evicted = engines.pop(oldest)
+                evicted.vault.close()
                 log.warning("engine cache full (%d); evicted engagement %r",
                             _MAX_ENGINES, oldest)
             s = Settings()
@@ -166,14 +171,44 @@ def create_app(settings: Settings | None = None,
         check_token(request)
         return {"mappings": get_engine(engagement).export()}
 
+    _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", "testclient"})
+
     @app.get("/audit", response_class=HTMLResponse)
     async def audit_page(request: Request, engagement: str | None = None):
         if not settings.audit_enabled:
             raise HTTPException(status_code=404, detail="audit disabled")
         # the page itself is not token-gated (it carries no data); the data
-        # endpoints it calls are. it forwards ?token= to those fetches.
+        # endpoints it calls are. it forwards ?token= / #token= to those fetches.
         eid = engagement or settings.engagement_id
-        return audit.render_page(eid, token_required=bool(settings.engine_api_token))
+        bind_host = (settings.host or "").strip().lower()
+        req_host = (request.url.hostname or "").strip().lower()
+        client_host = (request.client.host if request.client else "").strip().lower()
+        off_loopback = (
+            bind_host not in _LOOPBACK_HOSTS
+            or (bool(req_host) and req_host not in _LOOPBACK_HOSTS)
+            or (bool(client_host) and client_host not in _LOOPBACK_HOSTS)
+        )
+        nonce = secrets.token_urlsafe(16)
+        csp = (
+            f"default-src 'none'; script-src 'nonce-{nonce}'; "
+            "style-src 'unsafe-inline'; connect-src 'self'; "
+            "img-src 'self' data:; base-uri 'none'; "
+            "frame-ancestors 'none'; form-action 'none'"
+        )
+        body = audit.render_page(
+            eid,
+            token_required=bool(settings.engine_api_token),
+            off_loopback=off_loopback,
+            csp_nonce=nonce,
+        )
+        return HTMLResponse(
+            content=body,
+            headers={
+                "Content-Security-Policy": csp,
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
 
     # ------------------------------------------------------------------ LLM proxy
     async def _proxy(request: Request, upstream: str, kind: str):
@@ -199,6 +234,10 @@ def create_app(settings: Settings | None = None,
                 body = await asyncio.to_thread(transform.anonymize_anthropic_request, eng, body)
             elif kind == "openai":
                 body = await asyncio.to_thread(transform.anonymize_openai_request, eng, body)
+            elif kind == "openai_responses":
+                body = await asyncio.to_thread(
+                    transform.anonymize_openai_responses_request, eng, body
+                )
             out_bytes = json.dumps(body).encode()
             is_stream = bool(body.get("stream"))
         else:
@@ -209,7 +248,12 @@ def create_app(settings: Settings | None = None,
         headers = fwd_headers(request)
 
         if is_stream:
-            gen = streaming.anthropic_stream if kind == "anthropic" else streaming.openai_stream
+            if kind == "anthropic":
+                gen = streaming.anthropic_stream
+            elif kind == "openai_responses":
+                gen = streaming.openai_responses_stream
+            else:
+                gen = streaming.openai_stream
             req = client.build_request(
                 "POST", url, headers=headers, content=out_bytes,
                 params=request.url.query,
@@ -226,9 +270,11 @@ def create_app(settings: Settings | None = None,
                                 media_type=resp.headers.get("content-type", "application/json"))
 
             async def event_stream():
-                async for piece in gen(eng, resp.aiter_bytes()):
-                    yield piece
-                await resp.aclose()
+                try:
+                    async for piece in gen(eng, resp.aiter_bytes()):
+                        yield piece
+                finally:
+                    await resp.aclose()
 
             return StreamingResponse(event_stream(), media_type="text/event-stream",
                                      status_code=resp.status_code)
@@ -260,7 +306,7 @@ def create_app(settings: Settings | None = None,
         if not match:
             raise HTTPException(status_code=404,
                                 detail=f"unsupported Gemini action: {gemini_path}")
-        eng = get_engine(None)
+        eng = get_engine(request.headers.get("x-anonproxy-engagement"))
         raw = await request.body()
         try:
             body = json.loads(raw) if raw else {}
@@ -282,26 +328,28 @@ def create_app(settings: Settings | None = None,
             out_bytes = raw
 
         url = settings.google_upstream.rstrip("/") + "/v1beta/" + gemini_path
-        resp = await client.post(url, headers=fwd_headers(request),
-                                 content=out_bytes, params=request.url.query)
+        req = client.build_request(
+            "POST", url, headers=fwd_headers(request),
+            content=out_bytes, params=request.url.query,
+        )
+        resp = await client.send(req, stream=True)
         ct = resp.headers.get("content-type", "")
         if resp.status_code >= 400:
-            return Response(content=resp.content, status_code=resp.status_code,
+            payload = await resp.aread()
+            await resp.aclose()
+            return Response(content=payload, status_code=resp.status_code,
                             media_type=ct or "application/json")
         if "event-stream" in ct:
             async def gemini_sse():
-                async for line in streaming._lines(resp.aiter_bytes()):
-                    if line.startswith("data:"):
-                        try:
-                            obj = json.loads(line[5:].strip())
-                            obj = transform.deanonymize_json(eng, obj)
-                            yield f"data: {json.dumps(obj)}\n\n"
-                            continue
-                        except json.JSONDecodeError:
-                            pass
-                    yield line + "\n"
+                try:
+                    async for piece in streaming.gemini_stream(eng, resp.aiter_bytes()):
+                        yield piece
+                finally:
+                    await resp.aclose()
             return StreamingResponse(gemini_sse(), media_type="text/event-stream",
                                      status_code=resp.status_code)
+        await resp.aread()
+        await resp.aclose()
         if "application/json" in ct:
             data = await asyncio.to_thread(transform.deanonymize_json,
                                            eng, resp.json())
@@ -330,6 +378,10 @@ def create_app(settings: Settings | None = None,
     async def openai_completions(request: Request):
         return await _proxy(request, settings.openai_upstream, "openai")
 
+    @app.post("/v1/responses")
+    async def openai_responses(request: Request):
+        return await _proxy(request, settings.openai_upstream, "openai_responses")
+
     # ------------------------------------------------------------------ passthrough
     @app.api_route("/{full_path:path}",
                    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
@@ -348,7 +400,10 @@ def create_app(settings: Settings | None = None,
         upstream = (settings.anthropic_upstream
                     if request.headers.get("x-api-key")
                     else settings.openai_upstream)
-        url = upstream.rstrip("/") + "/" + full_path
+        base = (_strip_v1(upstream)
+                if (full_path == "v1" or full_path.startswith("v1/"))
+                else upstream.rstrip("/"))
+        url = base + "/" + full_path
         resp = await client.request(
             request.method, url, headers=fwd_headers(request),
             content=await request.body(), params=request.url.query,

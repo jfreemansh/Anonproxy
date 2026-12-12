@@ -23,9 +23,9 @@ operator browser ───(localhost)──────┘   /audit dashboard
 |---|---|
 | Client data in outbound bodies | regex floor + contextual backends + consistency rescan replace every detected entity before forwarding |
 | Surrogates coming back unreversed | tolerant restorer incl. streamed tool-call arguments |
-| Payload-bearing endpoints bypassing redaction | `/v1/messages`, `/chat/completions`, `/completions`, `/count_tokens` handled; strict mode refuses unknown `/v1/*` writes |
+| Payload-bearing endpoints bypassing redaction | `/v1/messages`, `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages/count_tokens`, and Gemini `generateContent`/`streamGenerateContent`/`countTokens` handled; strict mode refuses unknown `/v1/*` writes |
 | Local attacker reading the engine API | token-gated (`ANONPROXY_API_TOKEN`); loopback bind by default |
-| Operator browser exposure of mappings | audit page carries no data unauthenticated; disableable entirely |
+| Operator browser exposure of mappings | audit page carries no data unauthenticated, enforces a nonce-based CSP (`default-src 'none'`, `frame-ancestors 'none'`), warns when accessed off-loopback, and is disableable entirely |
 | Vault theft at rest | opt-in AES-GCM envelope (`ANONPROXY_VAULT_PASSPHRASE`) or ephemeral mode |
 | Cross-client bleed | per-engagement vaults; deterministic surrogates keyed by engagement id |
 

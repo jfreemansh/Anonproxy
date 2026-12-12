@@ -74,27 +74,31 @@ class AnonymizerSLMDetector:
         return self._ok
 
     def detect(self, text: str):
-        from . import Match
+        from . import Match, chunk_text
         if not self.available():
             return []
-        try:
-            r = httpx.post(
-                f"{self.settings.ollama_host}/api/generate",
-                json={"model": self.settings.anonymizer_slm_model,
-                      "prompt": text, "stream": False,
-                      "options": {"temperature": 0.0}},
-                timeout=self.settings.ollama_timeout)
-            r.raise_for_status()
-            raw = r.json().get("response", "")
-        except Exception as e:
-            log.debug("anonymizer-slm query failed: %s", e)
-            return []
-
         out = []
-        for original in _parse_replacements(raw):
-            if original and original in text:
-                out.append(Match(text=original, entity_type=_infer_type(original),
-                                 source="anonymizer-slm", confidence=0.85))
+        seen: set[str] = set()
+        for chunk in chunk_text(text, self.settings.llm_chunk_size,
+                                self.settings.llm_chunk_overlap):
+            try:
+                r = httpx.post(
+                    f"{self.settings.ollama_host}/api/generate",
+                    json={"model": self.settings.anonymizer_slm_model,
+                          "prompt": chunk, "stream": False,
+                          "options": {"temperature": 0.0}},
+                    timeout=self.settings.ollama_timeout)
+                r.raise_for_status()
+                raw = r.json().get("response", "")
+            except Exception as e:
+                log.debug("anonymizer-slm query failed: %s", e)
+                continue
+
+            for original in _parse_replacements(raw):
+                if original and original in text and original not in seen:
+                    seen.add(original)
+                    out.append(Match(text=original, entity_type=_infer_type(original),
+                                     source="anonymizer-slm", confidence=0.85))
         return out
 
     def status(self) -> dict:
