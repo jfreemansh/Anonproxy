@@ -91,7 +91,7 @@ def create_app(settings: Settings | None = None,
             eng.vault.close()
         engines.clear()
 
-    app = FastAPI(title="Anonproxy", version="0.2.1", lifespan=lifespan)
+    app = FastAPI(title="Anonproxy", version="0.3.0", lifespan=lifespan)
     # exposed for tests/introspection: live engagement -> Engine cache
     app.state.engines = engines
 
