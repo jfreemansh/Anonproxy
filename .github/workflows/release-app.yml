@@ -9,12 +9,12 @@ jobs:
   build:
     strategy:
       fail-fast: false
-      # Both arches build on macos-14: the Swift side is cross-compiled and
-      # foreign-arch deps arrive as prebuilt wheels (no Intel runner needed).
+      # Both arches build on macos-latest (Apple Silicon): the Swift side is
+      # cross-compiled and foreign-arch deps arrive as prebuilt wheels.
       matrix:
         include:
-          - { os: macos-14, arch: arm64,  pbsarch: aarch64-apple-darwin, verify_exec: true }
-          - { os: macos-14, arch: x86_64, pbsarch: x86_64-apple-darwin, verify_exec: false }
+          - { os: macos-latest, arch: arm64,  pbsarch: aarch64-apple-darwin, verify_exec: true }
+          - { os: macos-latest, arch: x86_64, pbsarch: x86_64-apple-darwin, verify_exec: false }
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
