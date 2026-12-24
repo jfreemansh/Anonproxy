@@ -259,3 +259,15 @@ def test_sid_parts_and_filetimes_are_not_payment_cards():
 def test_script_paths_are_not_domains():
     assert _detect("CMD (/opt/Finance/sync.sh web01)") == {}
     assert _detect("fetch get.acme.sh now") == {"get.acme.sh": "DOMAIN"}
+
+
+def test_scope_operator_is_not_a_credential_separator():
+    assert _detect("mimikatz # token::elevate\nuse secret::Key; pass::through") == {}
+    assert _detect("token: ghs_onlyAnExample12") == {"ghs_onlyAnExample12": "CREDENTIAL"}
+    assert _detect("password:=Leto2025!") == {"Leto2025!": "CREDENTIAL"}
+
+
+def test_builtin_accounts_are_not_usernames_but_are_still_passwords():
+    assert _detect("sudo: USER=root ; user=Administrator login=anonymous") == {}
+    assert _detect("user=jnovak") == {"jnovak": "USERNAME"}
+    assert _detect("password=administrator") == {"administrator": "CREDENTIAL"}

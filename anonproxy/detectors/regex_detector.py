@@ -185,6 +185,8 @@ _rule("USERNAME",
 # a form-urlencoded body (no whitespace anywhere) swallows every remaining
 # field on the line as one "credential", which then collides with whatever
 # else matched further down and gets silently dropped as "overlapping".
+# A second colon is a scope operator, not a separator: mimikatz "token::elevate",
+# C++ / Rust "secret::Key". ":=" assignment is accepted as a separator.
 # The label and its value must share a line: after an interactive prompt
 # ("user@host's password: <newline>") the next line is output, not a secret.
 # JSON-quoted credentials ("password": "secret", "api_key": "...")
@@ -192,7 +194,7 @@ _rule("CREDENTIAL",
       r'(?i)"(?:password|passwd|pwd|pass|secret|api[_-]?key|token)"\s*:\s*"([^"\\\r\n]{6,})"',
       group=1)
 _rule("CREDENTIAL",
-      r"(?i)(?<!no)(?:password|passwd|pwd|pass|secret|api[_-]?key|token)[ \t]*[:=][ \t]*"
+      r"(?i)(?<!no)(?:password|passwd|pwd|pass|secret|api[_-]?key|token)[ \t]*(?::=|[:=])[ \t]*(?!:)"
       r"([^\s&\\']{6,})", group=1)
 
 # Payment card numbers: 13–19 digits, optionally space/dash grouped. Validated
@@ -245,6 +247,11 @@ _PUBLIC_HOSTS: frozenset[str] = frozenset({
     "www.exploit-db.com", "exploit-db.com", "portswigger.net", "hashcat.net", "www.openwall.com",
     "www.kali.org", "www.first.org",
 })
+# Accounts every system has. As a user name they identify nobody; as a password
+# ("password=root") they are still a credential, so this applies to USERNAME only.
+_BUILTIN_ACCOUNTS: frozenset[str] = frozenset({
+    "root", "administrator", "guest", "anonymous", "nobody", "system", "www-data", "krbtgt", "daemon",
+})
 _URL_HOST = re.compile(r"://([^/:?#\s]+)")
 # Values that stand in for a missing or masked secret.
 _PLACEHOLDER = re.compile(r"(?i)^(?:[*x•.\-]{4,}|\(null\)|<[a-z ]+>|\[[a-z ]+\]|redacted|none|n/a|null)$")
@@ -258,6 +265,8 @@ def _benign(entity_type: str, value: str) -> bool:
         return value.lower() in _PUBLIC_HOSTS
     if entity_type == "CREDENTIAL":
         return bool(_PLACEHOLDER.match(value))
+    if entity_type == "USERNAME":
+        return value.lower() in _BUILTIN_ACCOUNTS
     return False
 
 

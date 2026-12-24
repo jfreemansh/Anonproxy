@@ -169,9 +169,27 @@ _ORG_SUFFIX = [
     " Insurance", " Poisťovňa", " Banka", " Energy", " Logistics", " AG", " Inc.", " Telecom",
 ]
 _CODENAMES = [
-    "Falcon", "Orion", "Atlas", "Borealis", "Citadel", "Delta", "Everest", "Phoenix", "Granit", "Helios",
-    "Iris", "Jupiter", "Kestrel", "Lynx", "Mercury", "Nimbus", "Onyx", "Polaris", "Quartz", "Raven",
-    "Sirius", "Tatra", "Umbra", "Vega", "Zenit", "Dunaj", "Kriváň", "Sokol", "Bobor", "Rysy",
+    "Falcon", "Kestrel", "Raven", "Lynx", "Osprey", "Heron", "Condor", "Harrier", "Merlin", "Kite",
+    "Albatross", "Puffin", "Wolverine", "Badger", "Otter", "Marten", "Bison", "Ibex", "Chamois", "Jaguar",
+    "Puma", "Viper", "Hornet", "Scarab", "Orca", "Narwhal", "Marlin", "Barracuda", "Stingray", "Panther",
+    "Cheetah", "Gazelle", "Stallion", "Mustang", "Griffin", "Phoenix", "Kraken", "Sphinx", "Chimera", "Pegasus",
+    "Minotaur", "Basilisk", "Wyvern", "Orion", "Sirius", "Vega", "Polaris", "Altair", "Rigel", "Antares",
+    "Deneb", "Arcturus", "Capella", "Castor", "Pollux", "Spica", "Regulus", "Aldebaran", "Andromeda", "Cassiopeia",
+    "Perseus", "Lyra", "Cygnus", "Draco", "Aquila", "Corvus", "Pavo", "Quasar", "Nebula", "Comet",
+    "Meteor", "Zenith", "Apogee", "Equinox", "Solstice", "Borealis", "Atlas", "Helios", "Artemis", "Hermes",
+    "Hera", "Ares", "Poseidon", "Titan", "Icarus", "Daedalus", "Achilles", "Hector", "Ajax", "Odyssey",
+    "Triton", "Nereus", "Janus", "Juno", "Jupiter", "Mercury", "Neptune", "Saturn", "Vulcan", "Minerva",
+    "Aegis", "Olympus", "Elysium", "Tatra", "Dunaj", "Kriváň", "Rysy", "Sokol", "Bobor", "Granit",
+    "Zenit", "Everest", "Denali", "Matterhorn", "Eiger", "Vesuv", "Etna", "Fuji", "Kilimanjaro", "Aconcagua",
+    "Sahara", "Gobi", "Danube", "Volga", "Vltava", "Morava", "Hron", "Orava", "Poľana", "Ďumbier",
+    "Gerlach", "Lomnica", "Chopok", "Devín", "Bradlo", "Kremnica", "Pieniny", "Sitno", "Tribeč", "Onyx",
+    "Quartz", "Obsidian", "Basalt", "Amber", "Topaz", "Opal", "Garnet", "Jasper", "Agate", "Beryl",
+    "Zircon", "Citadel", "Bastion", "Rampart", "Bulwark", "Vanguard", "Lantern", "Compass", "Anchor", "Cornerstone",
+    "Summit", "Meridian", "Delta", "Sigma", "Omega", "Vertex", "Enigma", "Mosaic", "Prism", "Spectrum",
+    "Momentum", "Pinnacle", "Umbra", "Nimbus", "Cirrus", "Stratus", "Tempest", "Monsoon", "Zephyr", "Mistral",
+    "Sirocco", "Bora", "Iris", "Cedar", "Sequoia", "Willow", "Maple", "Birch", "Everglade", "Tundra",
+    "Glacier", "Fjord", "Lagoon", "Canyon", "Mesa", "Prairie", "Savanna", "Taiga", "Oasis", "Delfin",
+    "Jastrab", "Orol", "Medved", "Rys", "Kamzik", "Svist", "Vydra", "Bocian", "Labut",
 ]
 _ROLES = [
     "DC", "FS", "SQL", "WEB", "APP", "MAIL", "EXCH", "PRINT", "BACKUP", "VPN", "JUMP", "CA", "SCCM",
@@ -188,6 +206,15 @@ _PW_WORDS = [
     "Summer", "Winter", "Spring", "Autumn", "Leto", "Zima", "Jesen", "Heslo", "Welcome", "Password",
     "Passw0rd", "Qwerty", "Bratislava", "Kosice", "Praha", "Slovan", "Tatry", "Dragon", "Monkey", "Admin",
     "Letmein", "Sommer", "Passwort", "Football", "Hokej", "Vianoce", "Sunshine", "Monday", "Changeme", "Secret",
+    "January", "Februar", "Marec", "April", "Maj", "Jun", "Jul", "August", "September", "Oktober",
+    "November", "December", "Modra", "Cervena", "Zelena", "Black", "White", "Silver", "Golden", "Tiger",
+    "Eagle", "Wolf", "Medved", "Vlk", "Orol", "Hockey", "Futbal", "Liverpool", "Arsenal", "Barcelona",
+    "Juventus", "Coffee", "Pizza", "Guitar", "Shadow", "Master", "Hunter", "Ranger", "Soldier", "Thunder",
+    "Flower", "Princess", "Trustno", "Iloveyou", "Superman", "Batman", "Starwars", "Internet", "Computer", "Server",
+    "Backup", "Office", "Company", "Firma", "Praca", "Laska", "Rodina", "Slovensko", "Cesko", "Wien",
+    "Berlin", "London", "Nitra", "Zilina", "Trnava", "Presov", "Brno", "Ostrava", "Sparta", "Slavia",
+    "Start", "Test", "Temp", "Guest", "User", "Login", "Access", "Secure", "Service", "System",
+    "Default", "Change", "Friday", "Weekend", "Holiday", "Mercedes", "Skoda",
 ]
 _PW_SYMS = ["!", "!", "!", "@", "#", "$", "*", ".", "?", "!!", "123!", ""]
 _ORG_WORDS = [
@@ -195,7 +222,14 @@ _ORG_WORDS = [
     "Digital", "Security", "Partners", "Industries", "Electric", "Steel", "Media",
 ]
 _ORG_PREFIX = ["Mesto ", "Nemocnica ", "Univerzita ", "Stadtwerke ", "Bank of ", "University of ", "Banka ", "Klinika "]
-_PW_WALKS = ["1qaz2wsx", "Qwer1234!", "qwertz123", "asdfgh12", "zaq12wsx", "1q2w3e4r", "P@ssw0rd1", "Aa123456!"]
+_PW_WALKS = [
+    "1qaz2wsx", "qwer1234", "qwertz123", "asdfgh12", "zaq12wsx", "1q2w3e4r", "p@ssw0rd1", "aa123456",
+    "qazwsxedc", "1q2w3e4r5t", "q1w2e3r4", "qwertyuiop", "asdfghjkl", "zxcvbnm123", "qweasdzxc", "1qazxsw2",
+    "2wsx3edc", "qwerty123", "azerty123", "asdf1234", "zxcv1234", "poiuytrewq", "mnbvcxz1", "0okm9ijn",
+    "qazxswedc", "wsxedcrfv", "1234qwer", "asdfqwer", "zaqxsw123", "q1q1q1q1", "a1s2d3f4", "z1x2c3v4",
+    "qweqweqwe", "asdasd123", "123qweasd", "qwe123asd", "1qay2wsx", "yaq12wsx", "qayxswedc", "abc123abc",
+    "3edc4rfv", "xsw23edc",
+]
 _AD_TLDS = ["local", "corp", "internal", "lan", "intra"]
 _WEB_TLDS = ["sk", "cz", "com", "de", "eu", "io", "net", "at", "pl", "hu"]
 _SHARES = ["Finance", "HR", "IT", "Backups", "Projects", "Scans", "Public", "Legal", "Clients", "Install"]
@@ -263,10 +297,12 @@ class Ctx:
         else:
             self.net = f"192.168.{r.randint(0, 250)}"
         self._user_style = r.randrange(12)
-        self._host_style = r.randrange(12)
+        self._host_style = r.randrange(13)
         self.people = [self._person() for _ in range(r.randint(6, 10))]
         self.hosts = [self._host() for _ in range(r.randint(6, 10))]
-        self.svc = r.sample(_SVC, 3)
+        role = r.choice(_pool(_ROLES, split)).lower()
+        self.svc = r.sample(_SVC, 2) + [r.choice([f"svc_{role}", f"{role}_svc", f"sa-{role}", f"s-{role}{r.randint(1, 9)}",
+                                                  f"{role}adm", f"svc.{role}"])]
 
     # -- people ------------------------------------------------------------
     def _person(self) -> Person:
@@ -288,7 +324,7 @@ class Ctx:
         r = self.r
         role = r.choice(_pool(_ROLES, self.split))
         n = r.randint(1, 12)
-        style = self._host_style if r.random() < 0.8 else r.randrange(12)
+        style = self._host_style if r.random() < 0.8 else r.randrange(13)
         name = [
             f"{role}{n:02d}",
             f"{role}-{r.choice(_ENVS)}-{n:02d}",
@@ -302,6 +338,7 @@ class Ctx:
             f"{role}{r.randint(100, 999)}",
             f"vm-{role.lower()}-{''.join(r.choices('abcdefghjkmnpqrstuvwxyz', k=3))}",
             f"{self.slug}-{role.lower()}{n}",
+            f"{role}{n}",
         ][style]
         return Host(name, f"{self.net}.{r.randint(2, 250)}", role)
 
@@ -336,7 +373,7 @@ class Ctx:
 
     def orgname(self) -> str:
         k = self.r.random()
-        return self.org if k < 0.7 else self.stem if k < 0.85 else self.stem.upper() if k < 0.93 else self.slug
+        return self.org if k < 0.62 else self.stem if k < 0.78 else self.stem.upper() if k < 0.86 else self.slug
 
     def dn(self, d: "Doc") -> None:
         """Emit the AD distinguished-name suffix; the org's own component is sensitive."""
@@ -358,8 +395,8 @@ class Ctx:
             p=self.display(p), p2=self.display(p2), first=p.first, last=p.last, org=self.orgname(),
             proj=self.project, ip=h.ip, ip2=h2.ip, fqdn=self.fqdn(h), ad=self.ad, web=self.web, nb=self.netbios,
             mail=p.email, upn=f"{p.user}@{self.ad}", realm=f"{p.user}@{self.ad.upper()}", cidr=f"{self.net}.0/24",
-            hash=self.ntlm(), share=r.choice(_SHARES), db=r.choice(["crm", "erp", "portal", "hr"]), mac=self.mac(),
-            dn=self.dn, b64="".join(r.choices("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", k=43)),
+            tenant=f"{self.slug}.onmicrosoft.com", hash=self.ntlm(), share=r.choice(_SHARES), db=r.choice(["crm", "erp", "portal", "hr"]), mac=self.mac(),
+            slug=self.slug, dn=self.dn, b64="".join(r.choices("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", k=43)),
         )
 
     def fqdn(self, h: Host) -> str:
@@ -369,8 +406,11 @@ class Ctx:
         r = self.r
         k = r.randrange(11)
         word = r.choice(_pool(_PW_WORDS, self.split))
-        if k == 8:
-            return r.choice(_pool(_PW_WALKS, self.split))
+        if k == 8:                                   # keyboard walk, sometimes dressed up
+            walk = r.choice(_pool(_PW_WALKS, self.split))
+            j = r.random()
+            return walk.capitalize() + r.choice(_PW_SYMS) if j < 0.3 else walk + r.choice(["!", "123", "#1"]) \
+                if j < 0.45 else walk
         if k == 9:
             return f"{_ascii(self.person().first)}{r.randint(1960, 2026)}{r.choice(_PW_SYMS)}"
         if k == 10:
@@ -387,7 +427,10 @@ class Ctx:
             return f"{leet}{r.randint(1, 99)}"
         if k == 6:
             return "".join(r.choices("abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^*-_", k=r.randint(10, 18)))
-        return "-".join(r.choice(_pool(_PW_WORDS, self.split)).lower() for _ in range(3))
+        parts = [r.choice(_pool(_PW_WORDS, self.split)) for _ in range(r.randint(2, 4))]   # passphrase
+        if r.random() < 0.6:
+            parts = [x.lower() for x in parts]
+        return r.choice(["-", "-", "_", "."]).join(parts) + (str(r.randint(1, 99)) if r.random() < 0.3 else "")
 
     def ntlm(self) -> str:
         return "".join(self.r.choices("0123456789abcdef", k=32))
@@ -899,6 +942,10 @@ _BENIGN_FIELDS = [
     ("password", ["(null)", "********", "<redacted>", "None", "N/A", "<empty>"]),
     ("group", ["Domain Admins", "Domain Users", "Remote Desktop Users", "Backup Operators", "sudo", "wheel"]),
     ("shell", ["/bin/bash", "/usr/sbin/nologin", "cmd.exe", "powershell.exe"]),
+    ("department", ["Sales", "Finance", "IT", "HR", "Legal", "Marketing", "Operations", "Support"]),
+    ("etype", ["rc4_hmac", "aes256-cts-hmac-sha1-96", "aes128", "des-cbc-md5"]),
+    ("encoding", ["base64", "utf-8", "hex", "gzip"]),
+    ("module", ["lsadump::sam", "token::elevate", "auxiliary/scanner/smb/smb_login", "exploit/multi/handler"]),
 ]
 _CONTEXT_HEAVY = list(CONTEXT_LABELS) * 3 + ["IP_ADDRESS", "DOMAIN", "EMAIL_ADDRESS", "HASH", "MAC_ADDRESS"]
 
@@ -1155,6 +1202,18 @@ _COMMANDS = [
     "[[winexe]] -U '<<nb:HOSTNAME>>/<<u:USERNAME>>%<<pw:CREDENTIAL>>' //<<h:HOSTNAME>> cmd",
     "[[gpp-decrypt]] <<b64>>\n<<pw:CREDENTIAL>>",
     "echo '<<u:USERNAME>>:<<pw:CREDENTIAL>>' | [[chpasswd]]",
+    "[[aws]] s3 ls s3://<<slug:ORGANIZATION>>-backups/ --profile <<slug:ORGANIZATION>>",
+    "[[kubectl]] config use-context <<slug:ORGANIZATION>>-prod",
+    "[[git]] clone git@gitlab.<<web:DOMAIN>>:<<slug:ORGANIZATION>>/infra.git",
+    "[[az]] login --tenant <<tenant:DOMAIN>> -u <<mail:EMAIL_ADDRESS>> -p '<<pw:CREDENTIAL>>'",
+    "[[terraform]] workspace select <<slug:ORGANIZATION>>",
+    "[[docker]] login registry.<<web:DOMAIN>> -u <<svc:USERNAME>> -p <<pw:CREDENTIAL>>",
+    "[[ansible]] -i inventories/<<slug:ORGANIZATION>> <<h:HOSTNAME>> -m ping -u <<u:USERNAME>>",
+    "[[mimikatz]] # [[lsadump::sam]] /system:sys.hiv /sam:sam.hiv",
+    "[[mimikatz]] # [[kerberos::ptt]] <<u:USERNAME>>.kirbi",
+    "[[Rubeus]] [[asktgt]] /user:<<u:USERNAME>> /password:<<pw:CREDENTIAL>> /domain:<<ad:DOMAIN>> /enctype:[[aes256]]",
+    "[[msfconsole]] -x 'use [[auxiliary/scanner/smb/smb_login]]; set RHOSTS <<ip:IP_ADDRESS>>; set SMBUser <<u:USERNAME>>; run'",
+    "echo <<b64>> | [[base64]] -d",
 ]
 _OUTPUTS = [
     "[+] <<nb:HOSTNAME>>\\<<u:USERNAME>> (Pwn3d!)",
@@ -1171,6 +1230,11 @@ _OUTPUTS = [
     "<<u:USERNAME>>@<<h:HOSTNAME>>'s password: ",
     "Welcome to [[Ubuntu 22.04.4 LTS]] ([[GNU/Linux 5.15.0-112-generic x86_64]])",
     "[!] Clock skew is too great with <<fqdn:DOMAIN>>",
+    "[[debug1]]: Remote protocol version 2.0, remote software version [[OpenSSH_8.9p1]]",
+    "[[debug1]]: kex: algorithm [[curve25519-sha256]], host key [[ssh-ed25519]], protocol [[ssh2]]",
+    "[*] Encoding [[base64]], etype [[rc4_hmac]], cipher [[aes256-cts-hmac-sha1-96]]",
+    "[+] Module [[post/windows/gather/hashdump]] completed",
+    "Hash-Mode [[13100]] ([[Kerberos 5, etype 23, TGS-REP]])",
 ]
 
 
@@ -1239,6 +1303,23 @@ _SENTENCES = [
     "The [[Zerologon]] check against the domain controller came back negative.",
     "<<u:USERNAME>> / <<pw:CREDENTIAL>> -> works on <<h:HOSTNAME>>, fails on <<h2:HOSTNAME>>",
     "Signed off by <<p:PERSON>>, <<org:ORGANIZATION>>.",
+    "the <<slug:ORGANIZATION>> tenant has no conditional access policy",
+    "bucket <<slug:ORGANIZATION>>-backups is world-readable",
+    "everything under /srv/<<slug:ORGANIZATION>>/ is owned by <<svc:USERNAME>>",
+    "Na stanici <<ws:HOSTNAME>> je prihlásený <<u:USERNAME>>.",
+    "Zo servera <<h:HOSTNAME>> sa dá dostať na stanicu <<ws:HOSTNAME>>.",
+    "Počítač <<ws:HOSTNAME>> patrí pani <<last:PERSON>>.",
+    "Na stroji <<h:HOSTNAME>> beží služba pod účtom <<svc:USERNAME>>.",
+    "Správca <<p:PERSON>> spravuje doménový radič <<h:HOSTNAME>> aj tlačový server <<h2:HOSTNAME>>.",
+    "Ze stanice <<ws:HOSTNAME>> se uživatel <<u:USERNAME>> hlásí na server <<h:HOSTNAME>>.",
+    "Na počítači <<ws:HOSTNAME>> jsme našli heslo <<pw:CREDENTIAL>> v souboru na ploše.",
+    "Auf dem Rechner <<ws:HOSTNAME>> ist <<u:USERNAME>> lokaler Administrator.",
+    "Vom Server <<h:HOSTNAME>> erreicht man die Arbeitsstation <<ws:HOSTNAME>>.",
+    "Projekt <<proj:ORGANIZATION>> beží na serveri <<h:HOSTNAME>>.",
+    "codename for the migration is <<proj:ORGANIZATION>>, owner <<p:PERSON>>",
+    "<<proj:ORGANIZATION>> goes live next month; the staging box is <<h:HOSTNAME>>",
+    "The module [[kerberos::golden]] needs the [[krbtgt]] hash, which we do not have.",
+    "Output was [[base64]]-encoded and sent over [[ssh2]].",
 ]
 _JOINERS = [" ", "\n", "\n- ", "\n\n", " ", "\n* ", "\n", "; "]
 
@@ -1255,6 +1336,47 @@ def t_prose(d: Doc, c: Ctx) -> None:
             d.raw(joiner)
         d.f(frame, **c.values())
     d.raw("\n")
+
+
+_TOOL_LINES = [
+    "[[mimikatz 2.2.0]] (x64) #19041 by [[Benjamin DELPY]] `[[gentilkiwi]]`",
+    "[[mimikatz]] # [[privilege::debug]]\nPrivilege '20' OK",
+    "[[mimikatz]] # [[token::elevate]]",
+    "[[mimikatz]] # [[vault::cred]] /patch",
+    "[[mimikatz]] # [[dpapi::masterkey]] /in:key /rpc",
+    "[[Impacket v0.12.0]] - Copyright Fortra, LLC and its affiliated companies",
+    "[[Rubeus]] v2.3.2 by [[harmj0y]]",
+    "[[CrackMapExec]] by [[byt3bl33d3r]] and [[mpgn]]",
+    "[[BloodHound.py]] by [[dirkjanm]]",
+    "[[Kerbrute]] v1.0.3 by [[Ronnie Flathers]] [[@ropnop]]",
+    "[[sqlmap]]/1.8 by [[Bernardo Damele]] and [[Miroslav Stampar]]",
+    "[[Responder 3.1.4]] by [[Laurent Gaffie]]",
+    "[[hashcat]] ([[v6.2.6]]) starting in [[autodetect]] mode",
+    "use [[exploit/multi/handler]]\nset PAYLOAD [[windows/x64/meterpreter/reverse_tcp]]",
+    "[[Get-NetUser]] | select samaccountname, description",
+    "[[Invoke-Kerberoast]] -OutputFormat [[Hashcat]] | fl",
+    "[[Get-DomainComputer]] -Unconstrained -Properties dnshostname",
+    "[[nuclei]] -t [[cves/2021/CVE-2021-44228.yaml]] -severity critical",
+    "[*] Using [[rc4_hmac]] ([[etype 23]]); output is [[base64]]",
+    "[[SharpHound]] by [[SpecterOps]], collection method [[DCOnly]]",
+    "[[gobuster]] v3.6 by [[OJ Reeves]] ([[@TheColonial]]) & [[Christian Mehlmauer]] ([[@firefart]])",
+    "[[ffuf]] v2.1.0 :: Method : GET :: Wordlist : [[common.txt]]",
+    "[[evil-winrm]] shell v3.5 :: Info: Establishing connection to remote endpoint",
+    "[[certipy]] [[shadow]] auto -account <<u:USERNAME>> -dc-ip <<ip:IP_ADDRESS>>",
+    "[[lsassy]] -d <<ad:DOMAIN>> -u <<u:USERNAME>> -p '<<pw:CREDENTIAL>>' <<ip:IP_ADDRESS>>",
+    "[+] <<h:HOSTNAME>> ([[Windows Server 2019]]) vulnerable to [[CVE-2020-1472]]",
+    "target <<h:HOSTNAME>> session opened as <<nb:HOSTNAME>>\\<<u:USERNAME>>",
+]
+
+
+@template()
+def t_tool_noise(d: Doc, c: Ctx) -> None:
+    """Tool banners, module names and internals. Author names and handles here are
+    public parts of the tool, not client data, and must survive."""
+    r = c.r
+    for line in r.sample(_structures(_TOOL_LINES, c.split), r.randint(3, 7)):
+        d.f(line, **c.values())
+        d.raw("\n")
 
 
 # --- held-out templates: eval split only ------------------------------------

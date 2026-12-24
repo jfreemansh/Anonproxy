@@ -6,6 +6,7 @@ The `ner` backend replaces the Ollama call with a small fine-tuned encoder run b
 | File | What it does |
 |---|---|
 | `pentest_ner_colab.ipynb` | End to end on a Colab T4: generate corpus, baseline, fine-tune, export, score, download |
+| `pentest_ner_ab_colab.ipynb` | Unattended A/B run: trains `pentest-ner-normal` (synthetic corpus only) and `pentest-ner-pii` (synthetic corpus + Nemotron-PII), scores both on the same held-out samples, saves everything to Drive, downloads a zip and releases the runtime |
 | `train_ner.py` | The fine-tune + ONNX export script the notebook calls; runs anywhere with torch |
 | `convert_external.py` | Optional: converts a slice of a public PII corpus (NVIDIA Nemotron-PII by default, or an ai4privacy set) to the same JSONL format so it can be mixed into training (`USE_EXTERNAL` in the notebook, off by default). Read the dataset licence and the label table it prints first |
 

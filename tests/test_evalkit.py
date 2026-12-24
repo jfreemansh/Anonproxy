@@ -157,9 +157,9 @@ def test_floor_never_leaks_structured_types(floor_report, label):
 
 
 def test_floor_recall_and_precision_do_not_regress(floor_report):
-    # Ratchets, set just under the measured values (100% / 0.6% / 0.5% when written).
+    # Ratchets, set just under the measured values (100% / 0.0% / 0.2% when written).
     # Tighten them as the floor improves; a drop means a regex change cost recall
     # or started mangling benign tool output.
     assert floor_report.floor_recall >= 0.999
-    assert floor_report.keep_mangled_rate <= 0.02
-    assert floor_report.over_rate <= 0.02
+    assert floor_report.keep_mangled_rate <= 0.01
+    assert floor_report.over_rate <= 0.01
