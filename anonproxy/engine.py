@@ -64,10 +64,24 @@ _SAFE: frozenset[str] = frozenset(w.lower() for w in {
 })
 
 
+# A literal backslash escape (the two characters ``\n``, ``\r`` or ``\t``) as
+# found in JSON nested inside a string, serialized HTTP bodies and some Burp
+# exports. The letter is a word character, so a value straight after it has no
+# word boundary in front: ``\n10.10.10.5`` hid the IP from every \b-anchored
+# floor rule, and ``\ndc01.corp.local`` was captured as ``ndc01.corp.local``.
+_ESCAPE = re.compile(r"\\[nrt]")
+
+
+def _unescape_copy(text: str) -> str:
+    """Same-length copy with literal ``\n`` turned into a real line break and
+    ``\r`` / ``\t`` into spaces, so boundary- and line-anchored rules fire."""
+    return _ESCAPE.sub(lambda m: " \n" if m.group(0)[1] == "n" else "  ", text)
+
+
 def _bounded(o: str) -> str:
     pat = re.escape(o)
     if o[:1].isalnum() or o[:1] == "_":
-        pat = r"(?:(?<!\w)|(?<=%[0-9a-fA-F]{2}))" + pat
+        pat = r"(?:(?<!\w)|(?<=%[0-9a-fA-F]{2})|(?<=\\[nrt]))" + pat
     if o[-1:].isalnum() or o[-1:] == "_":
         pat = pat + r"(?!\w)"
     return pat
@@ -83,6 +97,8 @@ def replacement_pattern(originals) -> re.Pattern:
     alnum byte glued onto it — that also counts as a boundary, or a value
     sitting right after one (a hash after ``%7C``) could never be matched even
     once correctly detected.
+    The same holds for a value glued to a literal backslash escape (``\\n``,
+    ``\\r``, ``\\t``).
 
     Shared by ``Engine.anonymize`` and the eval harness, so the harness scores
     exactly the characters the proxy would replace.
@@ -149,6 +165,9 @@ class Engine:
             # decoding (hashes, tokens), not ones that change under it (passwords
             # with encoded punctuation, which the CREDENTIAL regex handles directly).
             decoded = unquote(text) if "%" in text else text
+            # Same idea for literal backslash escapes (see _ESCAPE): run the
+            # floor on a copy where they are real whitespace.
+            unescaped = _unescape_copy(text) if "\\" in text else text
             had_failure = False
 
             # 1) deterministic floor (regex + scope seed) — trusted, wins for type
@@ -159,6 +178,23 @@ class Engine:
                     matches = det.detect(text)
                     if decoded != text:
                         matches = list(matches) + list(det.detect(decoded))
+                    if unescaped != text:
+                        clean = list(det.detect(unescaped))
+                        # A raw match that only exists because it swallowed the
+                        # escape letter ("ndc01.corp.local" from "\ndc01.corp.local")
+                        # is dropped in favour of the clean one, so the host keeps
+                        # the surrogate it has everywhere else. Only when EVERY
+                        # occurrence sits behind exactly one backslash: a host
+                        # that also appears on its own, or behind a double
+                        # backslash (a UNC path, \\\\nas01.corp.local), is kept
+                        # whole. What is left is a path component that is itself
+                        # a hostname-shaped value starting with n/r/t and appears
+                        # nowhere else — there the first letter stays in clear.
+                        found = {m.text for m in clean}
+                        matches = [m for m in matches
+                                   if not (m.text[:1] in "nrt" and m.text[1:] in found
+                                           and not re.search(r"(?:(?<!\\)|(?<=\\\\))" + re.escape(m.text), text))]
+                        matches += clean
                 except Exception as e:
                     log.warning("floor detector %r failed: %s", det.name, e)
                     self._detector_failures[det.name] = self._detector_failures.get(det.name, 0) + 1

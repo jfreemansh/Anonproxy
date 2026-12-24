@@ -130,3 +130,51 @@ def test_camelcase_member_access_is_not_a_domain():
     trace = ("at System.IO.File.ReadAllText(String path)\n at System.Net.Http.HttpClient.Send()\n"
              "var x = User.Id; Console.In.ReadLine(); time.Local; Thread.Me")
     assert _detect(trace) == {}
+
+
+# -- literal backslash escapes (JSON nested in a string, serialized bodies) ----
+def _engine():
+    from anonproxy.evalkit import harness
+    return harness.build_engine("regex")
+
+
+def test_values_glued_to_a_literal_escape_are_caught_and_round_trip():
+    e = _engine()
+    ntlm = "8846f7eaee8fb117ad06bdd830b7586c"
+    for text, secret in [("Host is up\\n10.10.10.5 open", "10.10.10.5"),
+                         ("a\\r\\n" + ntlm + " b", ntlm),
+                         ("k\\tjohn@acme.sk", "john@acme.sk"),
+                         ('{\\"out\\":\\"up\\\\n10.10.10.5 ok\\"}', "10.10.10.5")]:   # double-escaped
+        anon = e.anonymize(text)
+        assert secret not in anon, text
+        assert e.deanonymize(anon) == text
+
+
+def test_line_anchored_rules_fire_in_serialized_bodies():
+    e = _engine()
+    text = "HTTP/1.1 200 OK\\r\\nSet-Cookie: wp_sec_ab12=nickkilla7Czx9; path=/\\r\\nServer: nginx"
+    assert "nickkilla7Czx9" not in e.anonymize(text)
+
+
+def test_escape_letter_is_not_swallowed_into_the_value():
+    e = _engine()
+    text = "scan\\ndc01.acme.local is up; dc01.acme.local again"
+    assert e.detect(text) == {"dc01.acme.local": "DOMAIN"}
+    anon = e.anonymize(text)
+    surrogate = e.vault.surrogate_for("dc01.acme.local")
+    assert anon == f"scan\\n{surrogate} is up; {surrogate} again"
+
+
+def test_real_hosts_starting_with_an_escape_letter_are_kept_whole():
+    e = _engine()
+    # appears on its own as well -> it is a real name, not "\\n" + dc01
+    assert "ndc01.acme.local" in e.detect("ndc01.acme.local and x\\ndc01.acme.local")
+    # UNC path: the double backslash is not an escape
+    anon = e.anonymize("copy \\\\nas01.corp.local\\backup\\x.bak")
+    assert "as01.corp.local" not in anon and "nas01" not in anon
+
+
+def test_windows_paths_are_left_alone():
+    e = _engine()
+    for text in ["C:\\Users\\natalie\\notes.txt", "type C:\\temp\\run.log", "D:\\tools\\nmap\\nmap.exe -sV"]:
+        assert e.anonymize(text) == text

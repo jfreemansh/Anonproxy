@@ -190,7 +190,7 @@ def export_onnx(model, tokenizer, out: Path, labels: list[str], max_length: int,
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--train", required=True)
+    p.add_argument("--train", required=True, nargs="+", help="one or more JSONL files; they are concatenated")
     p.add_argument("--dev", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--base-model", default="jhu-clsp/mmBERT-small")
@@ -216,7 +216,8 @@ def main(argv=None) -> int:
         config.reference_compile = False   # ModernBERT: torch.compile breaks export and saves nothing here
     model = AutoModelForTokenClassification.from_pretrained(a.base_model, config=config)
 
-    train_rows, dev_rows = load_jsonl(a.train), load_jsonl(a.dev)
+    train_rows = [row for path in a.train for row in load_jsonl(path)]
+    dev_rows = load_jsonl(a.dev)
     train = Windows(train_rows, tokenizer, label2id, a.max_length)
     dev = Windows(dev_rows, tokenizer, label2id, a.max_length)
     steps = int(len(train) / a.batch_size * a.epochs)

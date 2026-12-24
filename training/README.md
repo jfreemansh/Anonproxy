@@ -7,6 +7,7 @@ The `ner` backend replaces the Ollama call with a small fine-tuned encoder run b
 |---|---|
 | `pentest_ner_colab.ipynb` | End to end on a Colab T4: generate corpus, baseline, fine-tune, export, score, download |
 | `train_ner.py` | The fine-tune + ONNX export script the notebook calls; runs anywhere with torch |
+| `convert_ai4privacy.py` | Optional: converts a slice of an ai4privacy PII corpus to the same JSONL format so it can be mixed into training (`USE_AI4PRIVACY` in the notebook, off by default). Read the dataset licence and the label table it prints first |
 
 The corpus generator and the scoring harness live in the package (`anonproxy/evalkit/`) because they
 are also the regression gate in `tests/test_evalkit.py`.
