@@ -117,3 +117,26 @@ def test_contextual_min_len_override_keeps_short_tokens():
     out = eng.anonymize("connect to db now")
     assert re.search(r"\bdb\b", out) is None    # now treated as a hostname
     assert eng.deanonymize(out) == "connect to db now"
+
+
+def test_confident_calibrated_backend_keeps_three_letter_names():
+    from anonproxy.detectors import Match
+
+    class _Scored(_StubContextual):
+        calibrated = True
+
+        def detect(self, text):
+            return [Match(text=t, entity_type=ty, source="stub", confidence=c)
+                    for t, ty, c in self._matches if t in text]
+
+    eng = _engine_with_stub([])
+    eng.detectors[1] = _Scored([("Jan", "PERSON", 0.97), ("Eva", "PERSON", 0.6), ("db", "HOSTNAME", 0.99)])
+    out = eng.anonymize("Hi Jan, ask Eva about db today")
+    assert "Jan" not in out                       # confident -> kept despite being 3 characters
+    assert "Eva" in out and " db " in out         # not confident / only 2 characters -> dropped
+    assert eng.deanonymize(out) == "Hi Jan, ask Eva about db today"
+
+
+def test_uncalibrated_backend_scores_do_not_bypass_the_length_floor():
+    eng = _engine_with_stub([("Jan", "PERSON")])  # stub Match defaults to confidence 1.0
+    assert "Jan" in eng.anonymize("Hi Jan, welcome")

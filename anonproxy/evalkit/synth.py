@@ -596,7 +596,7 @@ def t_http_json(d: Doc, c: Ctx) -> None:
     d.f("Accept: application/json\n\nHTTP/1.1 200 OK\nServer: [[nginx/1.24.0]]\nContent-Type: application/json\n\n")
     d.f('{"id":<<id>>,"fullName":"<<name:PERSON>>","firstName":"<<first:PERSON>>","lastName":"<<last:PERSON>>",',
         id=r.randint(100, 99999), name=p.name, first=p.first, last=p.last)
-    d.f('"email":"<<mail:EMAIL_ADDRESS>>","company":"<<org:ORGANIZATION>>","department":"<<dep>>",',
+    d.f('"email":"<<mail:EMAIL_ADDRESS>>","company":"<<org:ORGANIZATION>>","department":"<<dep:KEEP>>",',
         mail=p.email, org=c.org, dep=r.choice(["Finance", "IT", "Sales", "Legal", "HR"]))
     d.f('"manager":{"displayName":"<<mgr:PERSON>>","sam":"<<sam:USERNAME>>"},"role":"<<role>>","active":true}\n',
         mgr=(m := c.person()).name, sam=m.user, role=r.choice(["user", "admin", "auditor"]))
@@ -679,7 +679,7 @@ def t_git_log(d: Doc, c: Ctx) -> None:
 @template()
 def t_sql_dump(d: Doc, c: Ctx) -> None:
     r = c.r
-    d.f("[[sqlmap]] identified the following injection point(s)\nDatabase: <<db>>\nTable: users\n[<<n>> entries]\n",
+    d.f("[[sqlmap]] identified the following injection point(s)\nDatabase: <<db:ORGANIZATION>>\nTable: users\n[<<n>> entries]\n",
         db=f"{c.slug}_prod", n=r.randint(3, 6))
     d.raw("+----+------------------+----------------------------+----------------------------------+\n"
           "| id | login            | name                       | password                         |\n"
@@ -812,9 +812,9 @@ def t_compose(d: Doc, c: Ctx) -> None:
     r = c.r
     d.f("services:\n  db:\n    image: [[postgres:16.2]]\n    hostname: <<h:HOSTNAME>>\n    environment:\n",
         h=c.host().name.lower())
-    d.f("      POSTGRES_USER: <<u:USERNAME>>\n      POSTGRES_PASSWORD: <<pw:CREDENTIAL>>\n      POSTGRES_DB: <<db>>\n",
+    d.f("      POSTGRES_USER: <<u:USERNAME>>\n      POSTGRES_PASSWORD: <<pw:CREDENTIAL>>\n      POSTGRES_DB: <<db:ORGANIZATION>>\n",
         u=r.choice(c.svc), pw=c.password(), db=f"{c.slug}_{r.choice(['crm', 'erp', 'portal'])}")
-    d.f("  app:\n    image: registry.<<web:DOMAIN>>/<<proj>>/backend:[[1.<<n>>.0]]\n    extra_hosts:\n"
+    d.f("  app:\n    image: registry.<<web:DOMAIN>>/<<proj:ORGANIZATION>>/backend:[[1.<<n>>.0]]\n    extra_hosts:\n"
         "      - \"<<fqdn:DOMAIN>>:<<ip:IP_ADDRESS>>\"\n", web=c.web, proj=c.project.lower(), n=r.randint(0, 30),
         fqdn=c.fqdn(g := c.host()), ip=g.ip)
 
@@ -1281,7 +1281,7 @@ def t_certipy(d: Doc, c: Ctx) -> None:
     p = c.person()
     d.f("$ [[certipy]] find -u <<upn:EMAIL_ADDRESS>> -p '<<pw:CREDENTIAL>>' -dc-ip <<ip:IP_ADDRESS>> -vulnerable\n",
         upn=f"{p.user}@{c.ad}", pw=c.password(), ip=c.host().ip)
-    d.f("[[Certipy v4.8.2]] - by Oliver Lyak (ly4k)\n\nCertificate Authorities\n  0\n    CA Name      : <<ca:ORGANIZATION>>\n",
+    d.f("[[Certipy v4.8.2]] - by [[Oliver Lyak]] ([[ly4k]])\n\nCertificate Authorities\n  0\n    CA Name      : <<ca:ORGANIZATION>>\n",
         ca=f"{c.netbios}-{ca.name.upper()}-CA")
     d.f("    DNS Name     : <<fqdn:DOMAIN>>\n    Certificate Subject : CN=<<ca2:ORGANIZATION>>, DC=<<a:ORGANIZATION>>, DC=<<b>>\n",
         fqdn=c.fqdn(ca), ca2=f"{c.netbios}-{ca.name.upper()}-CA", a=c.slug, b=c.ad.split(".")[-1])
@@ -1322,13 +1322,13 @@ def t_tls_cert(d: Doc, c: Ctx) -> None:
 @template(heldout=True)
 def t_kubectl(d: Doc, c: Ctx) -> None:
     r = c.r
-    ns = f"{c.project.lower()}-prod"
+    proj = c.project.lower()
     d.f("$ [[kubectl]] get nodes -o wide\nNAME        STATUS   ROLES           VERSION   INTERNAL-IP\n")
     for h in r.sample(c.hosts, 2):
         d.f("<<h:HOSTNAME>>   Ready    control-plane   [[v1.29.4]]   <<ip:IP_ADDRESS>>\n", h=h.name.lower(), ip=h.ip)
-    d.f("$ [[kubectl]] -n <<ns>> get secret db-credentials -o jsonpath='{.data}' | base64 -d\n", ns=ns)
-    d.f("<<u:USERNAME>>:<<pw:CREDENTIAL>>\n$ [[kubectl]] -n <<ns>> describe pod api-7d9f\n", u=r.choice(c.svc),
-        pw=c.password(), ns=ns)
+    d.f("$ [[kubectl]] -n <<proj:ORGANIZATION>>-prod get secret db-credentials -o jsonpath='{.data}' | base64 -d\n", proj=proj)
+    d.f("<<u:USERNAME>>:<<pw:CREDENTIAL>>\n$ [[kubectl]] -n <<proj:ORGANIZATION>>-prod describe pod api-7d9f\n", u=r.choice(c.svc),
+        pw=c.password(), proj=proj)
     d.f("Annotations:  owner: <<name:PERSON>>\n              team: <<org:ORGANIZATION>> Platform\nNode:         <<h:HOSTNAME>>/<<ip:IP_ADDRESS>>\n",
         name=c.person().name, org=c.org, h=(g := c.host()).name.lower(), ip=g.ip)
 
@@ -1366,7 +1366,7 @@ def t_user_desc(d: Doc, c: Ctx) -> None:
                 ip=h.ip, h=h.name.upper(), u=p.user, ts=c.ts(), note=r.choice(["pw", "init:", "Kennwort", "dočasné heslo"]),
                 pw=c.password())
         else:
-            d.f("LDAP  <<ip:IP_ADDRESS>>  389  <<h:HOSTNAME>>  <<u:USERNAME>>   <<ts>>  0        <<name:PERSON>>, <<dep>>\n",
+            d.f("LDAP  <<ip:IP_ADDRESS>>  389  <<h:HOSTNAME>>  <<u:USERNAME>>   <<ts>>  0        <<name:PERSON>>, <<dep:KEEP>>\n",
                 ip=h.ip, h=h.name.upper(), u=p.user, ts=c.ts(), name=p.name, dep=r.choice(["Finance", "IT", "Sales"]))
 
 
@@ -1382,7 +1382,7 @@ def t_powerview(d: Doc, c: Ctx) -> None:
             d.f("description      : <<note>> <<pw:CREDENTIAL>>\n", note=r.choice(["pw", "default", "heslo", "tmp"]),
                 pw=c.password())
         else:
-            d.f("description      : <<dep>> / <<org:ORGANIZATION>>\n", dep=r.choice(["Finance", "IT", "Sales"]),
+            d.f("description      : <<dep:KEEP>> / <<org:ORGANIZATION>>\n", dep=r.choice(["Finance", "IT", "Sales"]),
                 org=c.orgname())
         d.f("memberof         : CN=[[Remote Desktop Users]],CN=Builtin,<<dn>>\nlogonworkstation : <<ws:HOSTNAME>>\n"
             "lastlogon        : <<ts>>\n\n", dn=c.dn, ws=c.workstation(q), ts=c.ts())

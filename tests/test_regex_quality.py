@@ -178,3 +178,84 @@ def test_windows_paths_are_left_alone():
     e = _engine()
     for text in ["C:\\Users\\natalie\\notes.txt", "type C:\\temp\\run.log", "D:\\tools\\nmap\\nmap.exe -sV"]:
         assert e.anonymize(text) == text
+
+
+# -- floor false positives found by the eval harness ---------------------------
+def test_whoami_table_underline_is_not_a_session_token():
+    text = "User Name          SID\n================== =============================================\n"
+    assert _detect(text) == {}
+
+
+def test_session_field_needs_a_token_looking_value():
+    assert _detect("Session           : RemoteInteractive from 2\nSession : Interactive from 1") == {}
+    assert _detect("session=9f8a7b6c5d4e3f2a") == {"9f8a7b6c5d4e3f2a": "TOKEN"}
+    assert _detect("sid: s3ss10nvalue") == {"s3ss10nvalue": "TOKEN"}
+    long_letters = "AbCdEfGhIjKlMnOpQrStUvWxYz"
+    assert _detect(f"session={long_letters}") == {long_letters: "TOKEN"}
+    assert _detect("PHPSESSID=abcdefghij") == {"abcdefghij": "TOKEN"}       # unambiguous names stay loose
+
+
+def test_reference_site_urls_are_not_client_data():
+    assert _detect("Starting Nmap 7.94SVN ( https://nmap.org ) at 2026-01-01 10:00") == {}
+    assert _detect('xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"') == {}
+    assert _detect("see https://nvd.nist.gov/vuln/detail/CVE-2021-44228") == {}
+    assert "https://portal.acme.sk/login" in _detect("open https://portal.acme.sk/login")
+    assert "https://github.com/acme-corp/internal" in _detect("clone https://github.com/acme-corp/internal")
+
+
+def test_domain_account_placeholders_and_builtins_survive():
+    assert _detect("[*] Dumping Domain Credentials (domain\\uid:rid:lmhash:nthash)") == {}
+    assert _detect("running as NT AUTHORITY\\SYSTEM, member of BUILTIN\\Administrators") == {}
+    assert _detect("ACME\\jsmith logged on") == {"ACME\\jsmith": "USERNAME"}
+
+
+def test_wellknown_group_keeps_its_name_but_loses_the_domain():
+    assert _detect("Enrollment Rights : ACME\\Domain Users") == {"ACME": "HOSTNAME"}
+    assert _detect("DOMAIN ADMINS@ACME.LOCAL -[MemberOf]-> x") == {"ACME.LOCAL": "DOMAIN"}
+    assert _detect("JSMITH@ACME.LOCAL") == {"JSMITH@ACME.LOCAL": "EMAIL_ADDRESS"}
+    assert _detect("mail my.users@acme.com") == {"my.users@acme.com": "EMAIL_ADDRESS"}
+
+
+def test_uid_pairs_and_log_dates_are_not_ipv6():
+    assert _detect("jnovak:x:1000:1000:Jan Novak,,,:/home/jnovak:/bin/bash") == {}
+    assert _detect('[25/Nov/2026:21:30:18 +0100] "GET / HTTP/1.1"') == {}
+    for ip in ("2001:0db8:85a3:0000:0000:8a2e:0370:7334", "fe80::1ff:fe23:4567:890a"):
+        assert _detect(f"addr {ip} end") == {ip: "IP_ADDRESS"}
+
+
+def test_nopasswd_is_not_a_password_label():
+    assert _detect("    (ALL) NOPASSWD: /usr/bin/rsync") == {}
+    for text, secret in [("password: Summer2024!", "Summer2024!"), ("userPassword: Secret123", "Secret123"),
+                         ("DB_PASSWORD=abc12345", "abc12345"), ("sshpass=Tr0ub4dor", "Tr0ub4dor")]:
+        assert _detect(text) == {secret: "CREDENTIAL"}, text
+
+
+def test_masked_or_empty_secrets_are_left_alone():
+    for value in ("********", "(null)", "<redacted>", "xxxxxxxx", "[hidden]"):
+        assert _detect(f"password: {value}") == {}, value
+
+
+def test_sudo_log_fields_are_not_cookies():
+    line = "sudo: jnovak : TTY=pts/0 ; PWD=/home/jnovak ; USER=root ; COMMAND=/usr/bin/vim /etc/shadow"
+    found = _detect(line)
+    assert "root " not in found and not any("vim" in k for k in found)
+    cookies = _detect("Cookie: theme=dark; session_x=Zm9vYmFyMTIz; lang=en-US")
+    assert {"dark", "Zm9vYmFyMTIz", "en-US"} <= set(cookies)
+
+
+def test_password_prompt_does_not_swallow_the_next_line():
+    assert _detect("jnovak@web01's password: \nPermission denied, please try again.") == {}
+    assert _detect("Password:\nSTATUS_ACCESS_DENIED") == {}
+    assert _detect("\t * Password : Leto2025!") == {"Leto2025!": "CREDENTIAL"}
+
+
+def test_sid_parts_and_filetimes_are_not_payment_cards():
+    assert _detect("ACME\\jnovak S-1-5-21-8722334415-8626301068-3648791234-1105") == {"ACME\\jnovak": "USERNAME"}
+    assert _detect("lastLogon: 134112345678901237") == {}
+    for card in ("4111111111111111", "4111 1111 1111 1111", "5500-0000-0000-0004", "3782 822463 10005"):
+        assert _detect(f"card {card} ok") == {card: "PAYMENT_CARD"}, card
+
+
+def test_script_paths_are_not_domains():
+    assert _detect("CMD (/opt/Finance/sync.sh web01)") == {}
+    assert _detect("fetch get.acme.sh now") == {"get.acme.sh": "DOMAIN"}

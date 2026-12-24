@@ -97,6 +97,11 @@ class Settings:
         default_factory=lambda: _env_int("ANONPROXY_CONTEXTUAL_MIN_LEN", 4)
     )
 
+    # A finding that a calibrated backend ("ner") reports at or above this
+    # confidence may be three characters long even when contextual_min_len is
+    # higher ("Jan", "Eva", "FS1"). Other backends are unaffected.
+    contextual_trust: float = field(default_factory=lambda: _env_float("ANONPROXY_CONTEXTUAL_TRUST", 0.9))
+
     # Optional backends (only used if named in `detectors`).
     gliner_model: str = field(
         default_factory=lambda: os.environ.get("GLINER_MODEL", "urchade/gliner_multi_pii-v1")

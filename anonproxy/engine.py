@@ -126,6 +126,9 @@ class Engine:
         # per-original detection confidence (regex/scope=1.0, backends=model
         # score) — surfaced through export()/audit so risky redactions stand out
         self._confidence: dict[str, float] = {}
+        # findings a calibrated backend (one whose confidence is a real
+        # probability, e.g. "ner") reported at or above settings.contextual_trust
+        self._trusted: set[str] = set()
         # Bounded LRU cache for repeated tool output / conversation history turns:
         # (sha256(text), contextual, detector_chain_sig) -> (entities, from_regex).
         # Consistency rescan still runs on every hit so newly-vaulted entities
@@ -208,6 +211,7 @@ class Engine:
                     self._confidence[m.text] = 1.0
 
             # 2) contextual backends (ollama / gliner / piiranha / anonymizer-slm)
+            trust = float(getattr(self.settings, "contextual_trust", 0.9))
             if contextual:
                 for det in self.detectors:
                     if getattr(det, "floor", False):
@@ -228,6 +232,8 @@ class Engine:
                             continue   # timestamp/duration, not an entity
                         entities[m.text] = m.entity_type
                         self._confidence[m.text] = float(m.confidence)
+                        if getattr(det, "calibrated", False) and m.confidence >= trust:
+                            self._trusted.add(m.text)
 
             # Never cache a degraded detection pass (e.g. a transient detector error)
             if not had_failure:
@@ -270,7 +276,11 @@ class Engine:
             tokens = w.split()
             # drop allowlisted / too-short single tokens (unless regex found them)
             if w not in from_regex:
-                if len(tokens) == 1 and len(w) < min_len:
+                # A calibrated backend that is confident may keep a
+                # three-character name ("Jan", "Eva", "FS1"); two characters
+                # and below stay out whatever the score.
+                trusted = word in self._trusted
+                if len(tokens) == 1 and len(w) < (min(min_len, 3) if trusted else min_len):
                     continue
                 if lower in _SAFE:
                     continue

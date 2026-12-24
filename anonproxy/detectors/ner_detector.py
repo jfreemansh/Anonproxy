@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 
@@ -31,7 +32,11 @@ log = logging.getLogger("anonproxy.detectors.ner")
 
 # Edge characters that are never part of a hostname / name / username. Not
 # applied to credentials, where trailing punctuation is usually real.
-_EDGE = " \t\r\n\"'`()[]{}<>,;:|=\\/"
+_EDGE = " \t\r\n\"'`()[]{}<>,;:|=\\/-"
+# Company-form abbreviations whose final dot belongs to the name ("Acme s.r.o.",
+# "Acme Inc."), unlike a sentence-ending dot after "DC01." or "Acme Bank.".
+_ORG_DOT = re.compile(r"(?:(?:[A-Za-z]\.){2,}|\b(?:inc|ltd|co|corp|spol|bros|plc|pty|llc|gmbh|intl)\.)$",
+                      re.IGNORECASE)
 
 
 def decode_entities(text: str, offsets, labels: list[str], probs, threshold: float = 0.5,
@@ -74,7 +79,11 @@ def decode_entities(text: str, offsets, labels: list[str], probs, threshold: flo
         strip = " \t\r\n" if etype == "CREDENTIAL" else _EDGE
         while start < end and text[start] in strip:
             start += 1
-        while end > start and (text[end - 1] in strip or (etype != "CREDENTIAL" and text[end - 1] == ".")):
+        if etype == "ORGANIZATION" and text[end:end + 1] == "." and _ORG_DOT.search(text[start:end + 1]):
+            end += 1                              # the model stopped before the dot of "Inc."
+        while end > start and (text[end - 1] in strip or (
+                etype != "CREDENTIAL" and text[end - 1] == "."
+                and not (etype == "ORGANIZATION" and _ORG_DOT.search(text[start:end])))):
             end -= 1
         if end > start:
             out.append((start, end, etype, conf))
@@ -83,6 +92,7 @@ def decode_entities(text: str, offsets, labels: list[str], probs, threshold: flo
 
 class NerDetector:
     name = "ner"
+    calibrated = True    # confidence is a softmax probability; the engine may trust high values
 
     def __init__(self, settings):
         self.settings = settings

@@ -46,11 +46,21 @@ _rule("TOKEN", r"-----BEGIN [A-Z ]*PRIVATE KEY-----")                           
 _rule("TOKEN", r"(?i)\bauthorization\s*:\s*bearer\s+([A-Za-z0-9._~+/=-]{8,})", group=1)
 _rule("CREDENTIAL", r"(?i)\bauthorization\s*:\s*basic\s+([A-Za-z0-9+/=]{8,})", group=1)
 # Common session / CSRF / OAuth cookie + param names -> capture the value
+# The separator may not cross a line break and the value needs an alphanumeric:
+# "User Name   SID\n======== ====" (whoami /all) used to yield the underline as
+# a session token.
 _rule("TOKEN",
       r"(?i)\b(?:PHPSESSID|JSESSIONID|ASP\.NET_SessionId|connect\.sid|laravel_session|"
-      r"sessionid|session|sid|csrftoken|csrf_token|xsrf[-_]token|x-csrf-token|"
-      r"access_token|refresh_token|id_token|auth_token|remember_token|bearer)"
-      r"\s*[=:]\s*\"?([A-Za-z0-9._~+/=-]{6,})\"?", group=1)
+      r"sessionid|csrftoken|csrf_token|xsrf[-_]token|x-csrf-token|"
+      r"access_token|refresh_token|id_token|auth_token|remember_token)"
+      r"[ \t]*[=:][ \t]*\"?(?=[A-Za-z0-9._~+/=-]*[A-Za-z0-9])([A-Za-z0-9._~+/=-]{6,})\"?", group=1)
+# "session", "sid" and "bearer" are also ordinary column / field names
+# (mimikatz prints "Session : RemoteInteractive from 2"), so their value has to
+# look like a token: it contains a digit, or it is at least 24 characters long.
+_rule("TOKEN",
+      r"(?i)\b(?:session|sid|bearer)"
+      r"[ \t]*[=:][ \t]*\"?(?=[A-Za-z0-9._~+/=-]*\d|[A-Za-z0-9._~+/=-]{24,})([A-Za-z0-9._~+/=-]{6,})\"?",
+      group=1)
 # Every app/CMS invents its own session cookie names (WordPress's
 # wordpress_logged_in_<hash>, wordpress_sec_<hash>, etc. aren't on any fixed
 # list above and never will be) — so also redact by STRUCTURE: any cookie
@@ -62,8 +72,11 @@ _rule("TOKEN",
 # cookie value swallows subsequent headers (and whole JSON records) as one
 # giant token. Real cookie values never contain raw backslashes.
 _rule("TOKEN", r"(?im)^set-cookie:\s*[\w.-]+=([^;\r\n\\']{4,})", group=1)
+# Further pairs are only followed across a ";" that hugs the previous value, as
+# cookies are written ("a=1; b=2"). sudo's log line "PWD=/home/x ; USER=root ;
+# COMMAND=/usr/bin/vim /etc/shadow" has a space before each ";" and is left alone.
 _rule("TOKEN",
-      r"(?im)(?:^cookie:\s*|;\s*)"
+      r"(?im)(?:^cookie:\s*|(?<=\S);\s*)"
       r"(?!(?:path|domain|secure|httponly|samesite|expires|max-age|priority)\s*=)"
       r"[\w.-]+=([^;\r\n\\']{4,})", group=1)
 
@@ -93,20 +106,32 @@ _rule("IP_ADDRESS", r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b")
 
 
 def _ipv6_plausible(value: str) -> bool:
-    """Reject hex-colon runs that are really timestamps/durations (``14:23:01``).
+    """Reject hex-colon runs that are not addresses.
 
-    The loose IPv6 pattern matches ANY run of hex groups joined by colons, which
-    includes ``HH:MM:SS`` timestamps and uptimes that saturate tool output —
-    mangling those into TEST-NET addresses corrupts real data. A plausible IPv6
-    literal either uses ``::`` compression or contains at least one full
-    4-hex-digit hextet; timestamps have neither. Every IPv6 form this rule
-    matched before the check has a 4-digit group, so this removes only false
-    positives. Known gaps (unchanged): fully-compressed forms like
-    ``fe80::1`` never satisfied the \b-anchored pattern anyway.
+    The loose IPv6 pattern matches ANY run of hex groups joined by colons:
+    ``HH:MM:SS`` timestamps, the ``1000:1000:`` uid:gid pair of /etc/passwd,
+    the ``2026:21:30:18`` tail of an access-log date. Mangling those into
+    addresses corrupts real data. Accepted: anything using ``::`` compression,
+    or at least six non-empty groups of which one is a full four-digit hextet
+    (eight is the proper form; shortened ones turn up in tool output).
     """
     if "::" in value:
         return True
-    return any(len(g) == 4 for g in value.split(":"))
+    groups = value.split(":")
+    return len(groups) >= 6 and all(groups) and any(len(g) == 4 for g in groups)
+
+
+# Well-known AD groups and built-in accounts. They carry no client identity and
+# the model upstream needs them verbatim to reason about privileges.
+_WELLKNOWN = (
+    r"(?:Domain (?:Users|Admins|Computers|Controllers|Guests)|Enterprise Admins|Schema Admins|"
+    r"Administrators?|Remote Desktop Users|Backup Operators|Account Operators|Authenticated Users|"
+    r"Everyone|Users|Guests?|krbtgt)"
+)
+# BloodHound-style principals: "DOMAIN ADMINS@CORP.LOCAL". Only the realm is
+# sensitive; without this the e-mail rule takes "ADMINS@CORP.LOCAL" and the
+# group name is lost. Declared before the e-mail rule so it claims the span.
+_rule("DOMAIN", r"(?i)(?<![\w.%+-])" + _WELLKNOWN + r"@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b", group=1)
 
 # --- URLs / domains / email ------------------------------------------------
 _rule("URL", r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'`<>\]]+")
@@ -136,7 +161,9 @@ _rule("DOMAIN",
 # --- Windows domain accounts ----------------------------------------------
 # The backslash must not open an escape sequence: bodies arrive JSON-
 # serialized, so \n / \r / \" are line breaks and quotes, not CORP\user.
-_rule("USERNAME", r"\b[A-Za-z0-9.-]{2,30}\\(?![nrt\"'\\])[A-Za-z0-9._-]{2,30}\b")   # CORP\jsmith
+_rule("HOSTNAME", r"(?i)\b([A-Za-z0-9.-]{2,30})\\(?=" + _WELLKNOWN + r"\b)", group=1)   # CORP\Domain Users -> CORP
+_rule("USERNAME",
+      r"\b[A-Za-z0-9.-]{2,30}\\(?![nrt\"'\\])(?!(?i:" + _WELLKNOWN + r")\b)[A-Za-z0-9._-]{2,30}\b")   # CORP\jsmith
 
 # Labeled usernames: "username":"nickkilla", log=nickkilla&, user=jsmith —
 # the label is right there, no model needed. Two branches, tuned against
@@ -158,12 +185,14 @@ _rule("USERNAME",
 # a form-urlencoded body (no whitespace anywhere) swallows every remaining
 # field on the line as one "credential", which then collides with whatever
 # else matched further down and gets silently dropped as "overlapping".
+# The label and its value must share a line: after an interactive prompt
+# ("user@host's password: <newline>") the next line is output, not a secret.
 # JSON-quoted credentials ("password": "secret", "api_key": "...")
 _rule("CREDENTIAL",
       r'(?i)"(?:password|passwd|pwd|pass|secret|api[_-]?key|token)"\s*:\s*"([^"\\\r\n]{6,})"',
       group=1)
 _rule("CREDENTIAL",
-      r"(?i)(?:password|passwd|pwd|pass|secret|api[_-]?key|token)\s*[:=]\s*"
+      r"(?i)(?<!no)(?:password|passwd|pwd|pass|secret|api[_-]?key|token)[ \t]*[:=][ \t]*"
       r"([^\s&\\']{6,})", group=1)
 
 # Payment card numbers: 13–19 digits, optionally space/dash grouped. Validated
@@ -174,6 +203,13 @@ _rule("CREDENTIAL",
 # because cards claim their span first, a Luhn-valid one there used to block
 # the HASH rule as "overlapping" and leak the rest of the hash.
 _CC_CANDIDATE = re.compile(r"(?<![A-Za-z0-9.])(?:\d[ -]?){13,19}(?<![ -])(?![A-Za-z0-9])")
+
+
+# Luhn alone passes one random digit run in ten: the 18-digit lastLogon
+# FILETIME of an LDAP dump, or pieces of a SID ("1-5-21-8722334415"). A card is
+# written as one run or in 4-digit groups (4-6-5 for Amex) and starts with an
+# issuer digit 2-6.
+_CC_SHAPE = re.compile(r"^[2-6](?:\d{12,18}|\d{3}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{3}([ -])\d{6}\2\d{5})$")
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -196,7 +232,33 @@ SAFE_WORDS: frozenset[str] = frozenset(w.lower() for w in {
     "0.0.0.0", "255.255.255.255", "169.254.169.254", "::1",
     "github.com", "gitlab.com", "anthropic.com", "openai.com",
     "claude.ai", "claude-code",
+    # placeholders and built-ins that only look like DOMAIN\\user
+    "domain\\uid", "domain\\user", "domain\\username", "authority\\system", "authority\\network",
+    "authority\\local", "builtin", "workgroup",
 })
+
+# Reference and standards sites: a URL there cannot identify a client, and they
+# saturate tool banners, XML namespaces and finding write-ups.
+_PUBLIC_HOSTS: frozenset[str] = frozenset({
+    "nmap.org", "nvd.nist.gov", "cve.mitre.org", "www.cve.org", "attack.mitre.org", "cwe.mitre.org",
+    "owasp.org", "www.owasp.org", "www.w3.org", "schemas.xmlsoap.org", "schemas.microsoft.com",
+    "www.exploit-db.com", "exploit-db.com", "portswigger.net", "hashcat.net", "www.openwall.com",
+    "www.kali.org", "www.first.org",
+})
+_URL_HOST = re.compile(r"://([^/:?#\s]+)")
+# Values that stand in for a missing or masked secret.
+_PLACEHOLDER = re.compile(r"(?i)^(?:[*x•.\-]{4,}|\(null\)|<[a-z ]+>|\[[a-z ]+\]|redacted|none|n/a|null)$")
+
+
+def _benign(entity_type: str, value: str) -> bool:
+    if entity_type == "URL":
+        m = _URL_HOST.search(value)
+        return bool(m) and m.group(1).lower() in _PUBLIC_HOSTS
+    if entity_type == "DOMAIN":
+        return value.lower() in _PUBLIC_HOSTS
+    if entity_type == "CREDENTIAL":
+        return bool(_PLACEHOLDER.match(value))
+    return False
 
 
 def detect(text: str) -> list["Match"]:
@@ -213,7 +275,7 @@ def detect(text: str) -> list["Match"]:
     for m in _CC_CANDIDATE.finditer(text):
         value = m.group()
         digits = value.replace(" ", "").replace("-", "")
-        if _luhn_ok(digits):
+        if _luhn_ok(digits) and _CC_SHAPE.match(value):
             occupied.append((m.start(), m.start() + len(value)))
             spans.append((m.start(), m.start() + len(value), value, "PAYMENT_CARD"))
 
@@ -223,7 +285,12 @@ def detect(text: str) -> list["Match"]:
             if start < 0:
                 continue
             value = m.group(group)
-            if not value or value.lower() in SAFE_WORDS:
+            if not value or value.lower() in SAFE_WORDS or _benign(entity_type, value):
+                continue
+            # "/opt/tools/sync.sh", "lib\\libssl.so": a path component, not a
+            # host under the .sh / .so TLD. (URLs are claimed by the URL rule first.)
+            if entity_type == "DOMAIN" and value[-3:].lower() in (".sh", ".so") \
+                    and text[start - 1:start] in ("/", "\\"):
                 continue
             if entity_type == "IP_ADDRESS" and ":" in value \
                     and not _ipv6_plausible(value):

@@ -11,7 +11,8 @@ from anonproxy.config import Settings
 from anonproxy.detectors import build_detectors
 from anonproxy.detectors.ner_detector import NerDetector, decode_entities
 
-LABELS = ["O", "B-HOSTNAME", "I-HOSTNAME", "B-CREDENTIAL", "I-CREDENTIAL", "B-PERSON", "I-PERSON"]
+LABELS = ["O", "B-HOSTNAME", "I-HOSTNAME", "B-CREDENTIAL", "I-CREDENTIAL", "B-PERSON", "I-PERSON",
+          "B-ORGANIZATION", "I-ORGANIZATION"]
 
 
 def _tokens(text):
@@ -58,9 +59,28 @@ def test_decode_strips_edge_punctuation_but_keeps_it_on_credentials():
     assert _decode("reach DC01. Then", ["O", "B-HOSTNAME", "O"]) == [("DC01", "HOSTNAME")]
 
 
+def test_decode_keeps_the_dot_of_company_forms_only():
+    assert _decode("client Ipelenergo s.r.o. signed", ["O", "B-ORGANIZATION", "I-ORGANIZATION", "O"]) \
+        == [("Ipelenergo s.r.o.", "ORGANIZATION")]
+    assert _decode("for Radtrade Inc. only", ["O", "B-ORGANIZATION", "I-ORGANIZATION", "O"]) \
+        == [("Radtrade Inc.", "ORGANIZATION")]
+    assert _decode("works at Norvik Bank. Then", ["O", "O", "B-ORGANIZATION", "I-ORGANIZATION", "O"]) \
+        == [("Norvik Bank", "ORGANIZATION")]
+    # the model tagged "Inc" but the tokenizer split the dot off as plain text
+    text = "for Radtrade Inc. only"
+    offsets = [(0, 3), (3, 12), (12, 16), (16, 17), (17, 22)]
+    probs = _probs(["O", "B-ORGANIZATION", "I-ORGANIZATION", "O", "O"])
+    (hit,) = decode_entities(text, offsets, LABELS, probs)
+    assert text[hit[0]:hit[1]] == "Radtrade Inc."
+
+
+def test_decode_strips_a_dangling_hyphen():
+    assert _decode("ns granit- prod", ["O", "B-HOSTNAME", "O"]) == [("granit", "HOSTNAME")]
+
+
 def test_decode_threshold_trades_recall_for_precision():
     text = "on DC01 now"
-    weak = [[0.6, 0.4, 0, 0, 0, 0, 0] if i == 1 else [1, 0, 0, 0, 0, 0, 0] for i in range(3)]
+    weak = [[0.6, 0.4] + [0] * 7 if i == 1 else [1] + [0] * 8 for i in range(3)]
     assert decode_entities(text, _tokens(text), LABELS, weak, threshold=0.5) == []
     (hit,) = decode_entities(text, _tokens(text), LABELS, weak, threshold=0.3)
     assert text[hit[0]:hit[1]] == "DC01" and hit[2] == "HOSTNAME" and hit[3] == pytest.approx(0.4)
