@@ -406,6 +406,8 @@ a session.
 | `GLINER_MODEL` | `urchade/gliner_multi_pii-v1` | GLiNER model (if enabled). |
 | `PIIRANHA_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Piiranha model (if enabled). |
 | `ANONYMIZER_SLM_MODEL` | `anonymizer-slm` | Ollama name of the imported Anonymizer SLM. |
+| `ANONPROXY_NER_MODEL` | *(unset)* | Exported model directory (or a specific `.onnx` file in it) for the `ner` backend. |
+| `ANONPROXY_NER_THRESHOLD` | `0.5` | Entity probability at which `ner` flags a token. Lower catches more and over-redacts more. |
 | `ANONPROXY_TOLERANT` | `true` | Tolerant restoration (vs. exact). |
 | `ANONPROXY_EPHEMERAL` | `false` | In-memory vault, nothing on disk. |
 | `ANONPROXY_VAULT_PASSPHRASE` / `_KEYFILE` | *(empty)* | Encrypt the vault at rest (AES-GCM envelope). Either var enables it. Wrong passphrase fails cleanly; existing plaintext vaults are adopted (encrypted) on first write. See [Encrypted vaults](#encrypted-vaults-at-rest). |
@@ -435,6 +437,7 @@ wants:
 | `gliner` | zero-shot person/org/username/hostname/email — the older urchade model, but because it's zero-shot you can *ask* it for `hostname`/`organization`, which `gliner2` can't be asked for | `pip install "anonproxy[gliner]"`, CPU-friendly |
 | `piiranha` | high-accuracy passwords/emails/usernames (6 languages) | `pip install "anonproxy[piiranha]"` (torch) |
 | `anonymizer-slm` | purpose-built PII detect+replace (Eternis Qwen3 fine-tune) | import GGUF via `models/anonymizer-slm.Modelfile` |
+| `ner` | hostname / org / person / username / unlabelled credential, from a small encoder you fine-tune on the synthetic pentest corpus (see `training/`); one forward pass per chunk, deterministic, no daemon | `pip install "anonproxy[ner]"` (ONNX Runtime, no torch) + a trained model in `ANONPROXY_NER_MODEL` |
 
 All four transformer backends (`gliner`, `gliner2`, `piiranha`, `openai-privacy-filter`)
 chunk large inputs internally — a transformer has a fixed context window, and
@@ -587,6 +590,29 @@ model" can't silently degrade you to regex-only). If Ollama dies or times out
 mid-engagement, the next request re-checks reachability instead of trusting a
 stale "available" — `health` will flip to `available: false` with the reason,
 rather than staying green while quietly returning zero detections.
+
+## Measure detection (`anonproxy.evalkit`)
+
+`verify` is a smoke test on a handful of fixtures. To put a number on a detector chain, score it on a
+labelled corpus:
+
+```bash
+python -m anonproxy.evalkit generate --split eval --n 2000 --seed 7 --out eval.jsonl
+python -m anonproxy.evalkit run --data eval.jsonl --chain regex --chain regex,ollama --show 15
+```
+
+The corpus is synthetic pentest output (tool output, configs, notes, chat prompts) with fabricated
+entities, so every sensitive span is labelled exactly. The `eval` split uses names, hostname roles and
+tool templates the `train` split never contains. For each chain the harness reports how many labelled
+spans would have been fully replaced (per entity type), how many replacements hit nothing sensitive,
+how many tool names / versions / timestamps were mangled, and the latency. It scores first-sight
+detection — the vault's consistency rescan is deliberately not allowed to help.
+
+You can score your own captures too: label them locally in the `secrets` format documented in
+`anonproxy/evalkit/harness.py`. Keep that file on your machine.
+
+`training/` uses the same corpus to fine-tune the model behind the `ner` backend.
+
 
 ## Tests
 

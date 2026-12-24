@@ -121,6 +121,13 @@ class Settings:
         default_factory=lambda: os.environ.get("ANONYMIZER_SLM_MODEL", "anonymizer-slm")
     )
 
+    # Fine-tuned token classifier run in-process with ONNX Runtime ("ner"
+    # backend). Path to an exported model directory (model.onnx, tokenizer.json,
+    # labels.json) or to a specific .onnx file inside one. Lower the threshold
+    # to catch more at the cost of over-redaction.
+    ner_model: str = field(default_factory=lambda: os.environ.get("ANONPROXY_NER_MODEL", ""))
+    ner_threshold: float = field(default_factory=lambda: _env_float("ANONPROXY_NER_THRESHOLD", 0.5))
+
     # --- Restoration tolerance ----------------------------------------------
     # How permissive the deanonymizer is about characters injected *between*
     # surrogate characters (markdown emphasis, zero-width spaces, backticks).

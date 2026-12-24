@@ -112,20 +112,26 @@ def _ipv6_plausible(value: str) -> bool:
 _rule("URL", r"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\"'`<>\]]+")
 _rule("EMAIL_ADDRESS", r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 # FQDN incl. internal TLDs (.local/.corp/.lan/.internal) and public TLDs
-_rule(
-    "DOMAIN",
-    r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
-    r"(?:"
+_TLDS = (
     # internal / lab suffixes
-    r"local|corp|lan|internal|intra|intranet|home|test|example|localdomain|"
+    "local|corp|lan|internal|intra|intranet|home|test|example|localdomain|"
     # generic TLDs common on engagements
-    r"com|net|org|io|ai|app|dev|cloud|tech|xyz|online|site|store|info|biz|co|"
-    r"gov|edu|mil|int|me|tv|gg|sh|so|to|cc|id|"
+    "com|net|org|io|ai|app|dev|cloud|tech|xyz|online|site|store|info|biz|co|"
+    "gov|edu|mil|int|me|tv|gg|sh|so|to|cc|id|"
     # country TLDs
-    r"uk|de|fr|es|pt|nl|br|eu|cz|sk|us|ca|au|nz|jp|cn|ru|in|ch|at|be|se|no|dk|"
-    r"fi|it|pl|ie|gr|hu|ro|ua|kr|sg|hk|za|mx|ar|cl|tr|il|ae|sa"
-    r")\b",
+    "uk|de|fr|es|pt|nl|br|eu|cz|sk|us|ca|au|nz|jp|cn|ru|in|ch|at|be|se|no|dk|"
+    "fi|it|pl|ie|gr|hu|ro|ua|kr|sg|hk|za|mx|ar|cl|tr|il|ae|sa"
 )
+_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+_rule("DOMAIN", r"\b(?:" + _LABEL + r"\.)+(?:" + _TLDS + r")\b")
+# Upper-case FQDNs: BloodHound, Kerberos realms and NetBIOS-style output print
+# DC01.CORP.LOCAL / CORP.LOCAL. The suffix list is deliberately NOT made
+# case-insensitive as a whole — that would turn every CamelCase member access
+# (System.IO, System.Net, User.Id) into a "domain" and shred stack traces.
+# Instead the suffix AND the label before it must both be upper-case, which
+# code identifiers essentially never are; labels further left may be any case.
+_rule("DOMAIN",
+      r"\b(?:" + _LABEL + r"\.)*[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.(?:" + _TLDS.upper() + r")\b")
 
 # --- Windows domain accounts ----------------------------------------------
 # The backslash must not open an escape sequence: bodies arrive JSON-
@@ -163,7 +169,11 @@ _rule("CREDENTIAL",
 # Payment card numbers: 13–19 digits, optionally space/dash grouped. Validated
 # with the Luhn checksum to keep false positives near zero (so we don't anonymize
 # random long digit strings like order ids or timestamps).
-_CC_CANDIDATE = re.compile(r"(?<![\d.])(?:\d[ -]?){13,19}(?<![ -])")
+# A candidate must not start or end inside an alphanumeric run: a run of 13+
+# digits in the middle of a hex hash (…1383680980462c1a) is not a card, and
+# because cards claim their span first, a Luhn-valid one there used to block
+# the HASH rule as "overlapping" and leak the rest of the hash.
+_CC_CANDIDATE = re.compile(r"(?<![A-Za-z0-9.])(?:\d[ -]?){13,19}(?<![ -])(?![A-Za-z0-9])")
 
 
 def _luhn_ok(digits: str) -> bool:

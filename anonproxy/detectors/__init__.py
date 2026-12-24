@@ -4,7 +4,7 @@ Pluggable detection layers.
 Each detector returns a list of ``Match`` and reports its own availability, so
 the engine can run a configurable *chain* of them. The default chain is
 ``regex,ollama`` (no extra dependencies). Heavier, more accurate backends
-(``gliner``, ``piiranha``, ``anonymizer-slm``) are optional and lazily imported,
+(``gliner``, ``piiranha``, ``anonymizer-slm``, ``ner``) are optional and lazily imported,
 so naming one you don't have installed degrades gracefully to a warning rather
 than an import error.
 
@@ -93,6 +93,11 @@ def _make_anonymizer_slm(settings):
     return AnonymizerSLMDetector(settings)
 
 
+def _make_ner(settings):
+    from .ner_detector import NerDetector
+    return NerDetector(settings)
+
+
 def _make_scope(settings):
     from .scope_detector import ScopeDetector
     return ScopeDetector(settings)
@@ -110,6 +115,8 @@ _REGISTRY: dict[str, Callable] = {
     "openai-pii": _make_openai_pii,                # alias
     "anonymizer-slm": _make_anonymizer_slm,
     "anonymizer_slm": _make_anonymizer_slm,        # alias
+    "ner": _make_ner,                              # fine-tuned token classifier via ONNX Runtime
+    "pentest-ner": _make_ner,                      # alias
 }
 
 

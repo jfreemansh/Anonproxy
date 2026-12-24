@@ -94,3 +94,39 @@ def test_labeled_credentials_still_caught():
     creds = [v for t, v in _hits("pwd=Jackhoffmaster1!&x=1")
              if t == "CREDENTIAL"]
     assert "Jackhoffmaster1!" in creds
+
+
+# -- found by the eval gate (tests/test_evalkit.py) ---------------------------
+def _detect(text):
+    from anonproxy.detectors.regex_detector import detect
+    return {m.text: m.entity_type for m in detect(text)}
+
+
+def test_digit_run_inside_a_hash_is_not_a_payment_card():
+    # 1383680980462 is Luhn-valid; claimed as a card it blocked the HASH rule
+    # and the other 19 hex characters went out in clear.
+    ntlm = "f1e1acfb78f63ded1383680980462c1a"
+    assert _detect(f"\t * NTLM     : {ntlm}\n") == {ntlm: "HASH"}
+    pair = "aad3b435b51404eeaad3b435b51404ee:8a2267267423419d8511a160d2ad4426"
+    assert _detect(f"Administrator:500:{pair}:::") == {pair: "HASH"}
+
+
+def test_real_payment_cards_are_still_caught():
+    for text, card in [('{"card":"4111 1111 1111 1111"}', "4111 1111 1111 1111"),
+                       ("pan=4111111111111111&cvv=123", "4111111111111111"),
+                       ("card 5500-0000-0000-0004.", "5500-0000-0000-0004"),
+                       ("cc_4111111111111111", "4111111111111111")]:
+        assert _detect(text).get(card) == "PAYMENT_CARD", text
+
+
+def test_uppercase_fqdns_are_domains():
+    found = _detect("-[AdminTo]-> GIT10.NITNET.INTRA\nrealm CORP.LOCAL, kdc dc01.CORP.LOCAL, "
+                    "SRV-CITRIX-11.AD.TAVTRADE.IO")
+    assert found == {"GIT10.NITNET.INTRA": "DOMAIN", "CORP.LOCAL": "DOMAIN", "dc01.CORP.LOCAL": "DOMAIN",
+                     "SRV-CITRIX-11.AD.TAVTRADE.IO": "DOMAIN"}
+
+
+def test_camelcase_member_access_is_not_a_domain():
+    trace = ("at System.IO.File.ReadAllText(String path)\n at System.Net.Http.HttpClient.Send()\n"
+             "var x = User.Id; Console.In.ReadLine(); time.Local; Thread.Me")
+    assert _detect(trace) == {}

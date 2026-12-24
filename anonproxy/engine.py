@@ -64,6 +64,32 @@ _SAFE: frozenset[str] = frozenset(w.lower() for w in {
 })
 
 
+def _bounded(o: str) -> str:
+    pat = re.escape(o)
+    if o[:1].isalnum() or o[:1] == "_":
+        pat = r"(?:(?<!\w)|(?<=%[0-9a-fA-F]{2}))" + pat
+    if o[-1:].isalnum() or o[-1:] == "_":
+        pat = pat + r"(?!\w)"
+    return pat
+
+
+def replacement_pattern(originals) -> re.Pattern:
+    """One alternation over ``originals``, longest first.
+
+    Each original is guarded with word boundaries on any alphanumeric edge so a
+    short term (e.g. a scope hostname "acme") is replaced as a whole token and
+    never inside a larger word ("acmespeak"). A URL-encoded delimiter right
+    before the value (e.g. ``%7C`` for ``|`` in a cookie) leaves a trailing
+    alnum byte glued onto it — that also counts as a boundary, or a value
+    sitting right after one (a hash after ``%7C``) could never be matched even
+    once correctly detected.
+
+    Shared by ``Engine.anonymize`` and the eval harness, so the harness scores
+    exactly the characters the proxy would replace.
+    """
+    return re.compile("|".join(_bounded(o) for o in sorted(originals, key=len, reverse=True)))
+
+
 class Engine:
     def __init__(self, engagement: Optional[str] = None,
                  settings: Optional[Settings] = None,
@@ -221,6 +247,14 @@ class Engine:
             out[word] = etype
         return out
 
+    def detect(self, text: str, contextual: bool = True) -> dict[str, str]:
+        """Detected ``{original: entity_type}`` for ``text`` without touching the
+        vault — what ``anonymize`` would replace on first sight. Used by the
+        eval harness."""
+        if not text or not text.strip():
+            return {}
+        return self._detect(text, contextual=contextual)
+
     # -- public: anonymize --------------------------------------------------
     def anonymize(self, text: str, is_tool_output: bool = True,
                   use_llm: Optional[bool] = None) -> str:
@@ -233,24 +267,9 @@ class Engine:
 
         surrogate_map = self.vault.get_or_create_many(list(entities.items()))
 
-        # single left-to-right pass, longest original first. Each original is
-        # guarded with word boundaries on any alphanumeric edge so a short term
-        # (e.g. a scope hostname "acme") is replaced as a whole token and never
-        # inside a larger word ("acmespeak"). A URL-encoded delimiter right
-        # before the value (e.g. `%7C` for `|` in a cookie) leaves a trailing
-        # alnum byte glued onto it — that also counts as a boundary, or a value
-        # sitting right after one (a hash after `%7C`) could never be matched
-        # even once correctly detected.
-        def _bounded(o: str) -> str:
-            pat = re.escape(o)
-            if o[:1].isalnum() or o[:1] == "_":
-                pat = r"(?:(?<!\w)|(?<=%[0-9a-fA-F]{2}))" + pat
-            if o[-1:].isalnum() or o[-1:] == "_":
-                pat = pat + r"(?!\w)"
-            return pat
-
-        originals = sorted(surrogate_map, key=len, reverse=True)
-        pattern = re.compile("|".join(_bounded(o) for o in originals))
+        # single left-to-right pass, longest original first (see
+        # ``replacement_pattern`` for the boundary rules).
+        pattern = replacement_pattern(surrogate_map)
         result = pattern.sub(lambda m: surrogate_map[m.group(0)], text)
         log.info("anonymized %d entities", len(entities))
         return result

@@ -25,15 +25,22 @@ gliner = ["gliner>=0.2.13"]
 gliner2 = ["gliner2>=0.1"]                       # SOTA: fastino/gliner2-privacy-filter-PII-multi
 piiranha = ["transformers>=4.40", "torch>=2.2"]
 openai-pii = ["transformers>=4.40", "torch>=2.2"]
+# Fine-tuned in-process NER (ANONPROXY_DETECTORS=regex,ner) — no torch needed.
+ner = ["onnxruntime>=1.17", "tokenizers>=0.15", "numpy>=1.24"]
 # anonymizer-slm needs no extra Python deps — it runs via Ollama.
 all = ["gliner>=0.2.13", "gliner2>=0.1", "transformers>=4.40", "torch>=2.2"]
 
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+extend-exclude = ["*.ipynb"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# corpus templates are long literal lines by nature
+"anonproxy/evalkit/synth.py" = ["E501"]
 
 [project.scripts]
 anonproxy = "anonproxy.cli:main"
