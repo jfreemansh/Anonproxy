@@ -1,4 +1,4 @@
-"""ai4privacy adapter: label mapping, span hygiene, name merging."""
+"""External-corpus adapters: label mapping, span hygiene, name merging."""
 import json
 import os
 import subprocess
@@ -8,7 +8,7 @@ from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from anonproxy.evalkit import harness
-from anonproxy.evalkit.external import from_ai4privacy, map_ai4privacy_label
+from anonproxy.evalkit.external import convert, from_ai4privacy, from_nemotron, map_ai4privacy_label
 
 TEXT = "Hi Jan Novák, your login is jnovak7 and the password is Leto2025! Call +421 900 111 222."
 
@@ -52,10 +52,43 @@ def test_misaligned_rows_are_dropped_whole():
 def test_converter_script_output_loads_in_the_harness(tmp_path):
     src, out = tmp_path / "in.jsonl", tmp_path / "extra.jsonl"
     src.write_text("\n".join(json.dumps(r) for r in (ROW, {**ROW, "language": "fr"}, {"source_text": "x"})) + "\n")
-    script = os.path.join(os.path.dirname(__file__), "..", "training", "convert_ai4privacy.py")
+    script = os.path.join(os.path.dirname(__file__), "..", "training", "convert_external.py")
     res = subprocess.run([sys.executable, script, "--jsonl", str(src), "--lang", "en", "--out", str(out)],
                          capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     assert "TEL -> plain text" in res.stdout
     rows = harness.load_jsonl(str(out))
     assert len(rows) == 1 and [lab for _, _, lab in rows[0]["spans"]] == ["PERSON", "USERNAME", "CREDENTIAL"]
+
+
+NTEXT = "Ticket for Priya Desai at Aerotech Solutions Ltd.: user name pdesai88, password Michael1995, phone 555-0100."
+
+
+def _nspans(*items):
+    return [{"start": NTEXT.index(v), "end": NTEXT.index(v) + len(v), "text": v, "label": lab} for v, lab in items]
+
+
+NROW = {"uid": "abc", "locale": "us", "text": NTEXT, "spans": json.dumps(_nspans(
+    ("Priya", "first_name"), ("Desai", "last_name"), ("Aerotech Solutions Ltd.", "company_name"),
+    ("pdesai88", "user_name"), ("Michael1995", "password"), ("555-0100", "phone_number")))}
+
+
+def test_nemotron_row_maps_all_four_context_labels():
+    stats = Counter()
+    rec = from_nemotron(NROW, stats=stats)
+    got = [(NTEXT[s["start"]:s["end"]], s["label"]) for s in rec["spans"]]
+    assert got == [("Priya Desai", "PERSON"), ("Aerotech Solutions Ltd.", "ORGANIZATION"),
+                   ("pdesai88", "USERNAME"), ("Michael1995", "CREDENTIAL")]
+    assert stats["phone_number -> plain text"] == 1 and rec["template"] == "nemotron"
+
+
+def test_nemotron_spans_as_python_literal_string_and_bad_offsets():
+    assert len(from_nemotron({**NROW, "spans": str(json.loads(NROW["spans"]))})["spans"]) == 4
+    bad = [{"start": 0, "end": 5, "text": "Priya", "label": "first_name"}]
+    assert from_nemotron({**NROW, "spans": json.dumps(bad)}) is None
+
+
+def test_convert_picks_the_adapter_from_the_fields():
+    assert convert(NROW)["template"] == "nemotron"
+    assert convert(ROW)["template"] == "ai4privacy"
+    assert convert({"something": "else"}) is None
