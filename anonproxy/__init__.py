@@ -19,4 +19,4 @@ from .config import Settings
 from .engine import Engine
 
 __all__ = ["Engine", "Settings"]
-__version__ = "0.4.0"
+__version__ = "0.4.1"
