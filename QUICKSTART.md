@@ -143,7 +143,7 @@ hostnames and names in prose.
 machine: `python -m anonproxy.evalkit.realworld <folder or Burp export>
 --upstream-model <a local Ollama model>` anonymizes your files, sends only the
 anonymized text to a model on your own computer, and reports what leaked. See
-README → "Test on real data, locally".
+[docs/evaluation.md](docs/evaluation.md#3-unlabelled-real-data-audit-locally-anonproxyevalkitrealworld).
 
 **Is this a guarantee?** No tool is. It's a strong safety layer. Always follow
 your NDA and engagement rules, and use `verify` and the audit page to check.

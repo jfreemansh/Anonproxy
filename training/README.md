@@ -67,8 +67,8 @@ the release notes.
 
 - **Synthetic data only for training.** Never upload engagement data to a hosted runtime.
 - **Real data is for local evaluation.** `python -m anonproxy.evalkit.realworld <folder or Burp export>`
-  runs your own captures through a chain and a local Ollama model without labels (README → "Test on real
-  data, locally"). For exact scores, label a capture on your own machine in the `secrets` format (see
+  runs your own captures through a chain and a local Ollama model without labels (see
+  [`docs/evaluation.md`](../docs/evaluation.md#3-unlabelled-real-data-audit-locally-anonproxyevalkitrealworld)). For exact scores, label a capture on your own machine in the `secrets` format (see
   `anonproxy/evalkit/harness.py`) and run the harness on it there. Share only the counts.
 - **Extend the generator, not the model.** When the harness shows a leak on real output, add a template for
   that tool to `anonproxy/evalkit/synth.py` and retrain. Keep a few templates `heldout=True` so the eval
