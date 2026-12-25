@@ -8,7 +8,7 @@ version = "0.4.1"
 description = "Reversible anonymization proxy for sending pentest data to LLMs"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "LicenseRef-MITNC-1.0"
+license = "LicenseRef-MITNC-1.1"
 license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.110",

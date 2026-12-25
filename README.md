@@ -1,7 +1,7 @@
 # Anonproxy
 
 [![CI](https://github.com/jfreemansh/Anonproxy/actions/workflows/ci.yml/badge.svg)](https://github.com/jfreemansh/Anonproxy/actions/workflows/ci.yml)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
 **A reversible anonymization layer for sending pentest data to LLMs — built to be
 more reliable than match/replace.**
@@ -784,4 +784,4 @@ to [PyPI](https://pypi.org/project/anonproxy/) via trusted publishing.
 
 ## License
 
-[MIT + NO CLAUDE License (`MITNC-1.0`)](LICENSE) (`LicenseRef-MITNC-1.0`) — permissive MIT-style terms for everyone except Anthropic, PBC. Source-available; see [`LICENSE`](LICENSE) for full terms.
+[MIT + No Capture License (`MITNC-1.1`)](LICENSE) (`LicenseRef-MITNC-1.1`) — permissive MIT-style terms for everyone except Excluded Parties (AI labs practicing asymmetric research restriction or VIP gating). Source-available; see [`LICENSE`](LICENSE) for full terms.
