@@ -158,3 +158,21 @@ def test_token_dense_chunk_is_split_not_truncated():
     text = " ".join(["aa"] * 70 + ["DC01"] + ["bb"] * 70 + ["FS-PRD-02"])
     assert {m.text for m in det.detect(text)} == {"DC01", "FS-PRD-02"}
     assert det._session.calls > 1
+
+
+def test_real_tokenizers_api_supports_no_truncation_no_padding_and_offsets(tmp_path):
+    # Regression guard: tokenizers 1.0 removed no_truncation/no_padding and
+    # Encoding.offsets; the stub tests above cannot catch that API break.
+    tok_mod = pytest.importorskip("tokenizers")
+    tok = tok_mod.Tokenizer(tok_mod.models.WordLevel({"[UNK]": 0, "ping": 1, "DC01": 2}, unk_token="[UNK]"))
+    tok.pre_tokenizer = tok_mod.pre_tokenizers.Whitespace()
+    path = tmp_path / "tokenizer.json"
+    tok.save(str(path))
+
+    loaded = tok_mod.Tokenizer.from_file(str(path))
+    loaded.no_truncation()
+    loaded.no_padding()
+    enc = loaded.encode("ping DC01")
+    assert enc.ids == [1, 2]
+    assert enc.attention_mask == [1, 1]
+    assert enc.offsets == [(0, 4), (5, 9)]
