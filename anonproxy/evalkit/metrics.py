@@ -162,5 +162,8 @@ class Report:
             "keep": {"total": self.keep_total, "mangled": sum(self.keep_mangled.values()),
                      "rate": self.keep_mangled_rate, "top": self.keep_mangled.most_common(top)},
             "top_missed": [{"value": v, "label": lab, "count": n} for (v, lab), n in self.missed.most_common(top)],
+            "missed_by_label": {
+                label: [{"value": v, "count": n} for (v, lab), n in self.missed.most_common() if lab == label][:top]
+                for label in sorted({lab for _, lab in self.missed})},
             "latency": self.latency(),
         }

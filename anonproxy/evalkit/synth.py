@@ -230,6 +230,10 @@ _PW_WALKS = [
     "qweqweqwe", "asdasd123", "123qweasd", "qwe123asd", "1qay2wsx", "yaq12wsx", "qayxswedc", "abc123abc",
     "3edc4rfv", "xsw23edc",
 ]
+# Appended to the client slug to make a secret ("acme_ro", "acmesnmp"). Partitioned like every
+# other pool, so the held-out SNMP template uses suffixes training never saw.
+_SLUG_SUFFIX = ["_ro", "_rw", "snmp", "RO", "2024", "123", "admin", "!", "pub", "_admin", "@123", "#1",
+                "_snmp", "rw", "secret", "_2025"]
 _AD_TLDS = ["local", "corp", "internal", "lan", "intra"]
 _WEB_TLDS = ["sk", "cz", "com", "de", "eu", "io", "net", "at", "pl", "hu"]
 _SHARES = ["Finance", "HR", "IT", "Backups", "Projects", "Scans", "Public", "Legal", "Clients", "Install"]
@@ -396,7 +400,7 @@ class Ctx:
             proj=self.project, ip=h.ip, ip2=h2.ip, fqdn=self.fqdn(h), ad=self.ad, web=self.web, nb=self.netbios,
             mail=p.email, upn=f"{p.user}@{self.ad}", realm=f"{p.user}@{self.ad.upper()}", cidr=f"{self.net}.0/24",
             tenant=f"{self.slug}.onmicrosoft.com", hash=self.ntlm(), share=r.choice(_SHARES), db=r.choice(["crm", "erp", "portal", "hr"]), mac=self.mac(),
-            slug=self.slug, dn=self.dn, b64="".join(r.choices("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", k=43)),
+            slug=self.slug, projl=_ascii(self.project).lower(), dn=self.dn, b64="".join(r.choices("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", k=43)),
         )
 
     def fqdn(self, h: Host) -> str:
@@ -404,13 +408,16 @@ class Ctx:
 
     def password(self) -> str:
         r = self.r
-        k = r.randrange(11)
+        k = r.randrange(12)
         word = r.choice(_pool(_PW_WORDS, self.split))
         if k == 8:                                   # keyboard walk, sometimes dressed up
             walk = r.choice(_pool(_PW_WALKS, self.split))
             j = r.random()
             return walk.capitalize() + r.choice(_PW_SYMS) if j < 0.3 else walk + r.choice(["!", "123", "#1"]) \
                 if j < 0.45 else walk
+        if k == 11:                                  # built from the client's name
+            base = r.choice([self.slug, self.slug, self.slug.capitalize(), self.slug.upper()])
+            return base + r.choice(_pool(_SLUG_SUFFIX, self.split))
         if k == 9:
             return f"{_ascii(self.person().first)}{r.randint(1960, 2026)}{r.choice(_PW_SYMS)}"
         if k == 10:
@@ -1214,6 +1221,13 @@ _COMMANDS = [
     "[[Rubeus]] [[asktgt]] /user:<<u:USERNAME>> /password:<<pw:CREDENTIAL>> /domain:<<ad:DOMAIN>> /enctype:[[aes256]]",
     "[[msfconsole]] -x 'use [[auxiliary/scanner/smb/smb_login]]; set RHOSTS <<ip:IP_ADDRESS>>; set SMBUser <<u:USERNAME>>; run'",
     "echo <<b64>> | [[base64]] -d",
+    "[[setspn]] -S [[HTTP]]/<<h:HOSTNAME>> <<nb:HOSTNAME>>\\<<svc:USERNAME>>",
+    "[[helm]] upgrade <<projl:ORGANIZATION>>-api ./chart -n <<projl:ORGANIZATION>>-staging",
+    "cd /opt/<<projl:ORGANIZATION>>/releases && ls -la",
+    "[[docker]] pull registry.<<web:DOMAIN>>/<<projl:ORGANIZATION>>/worker:latest",
+    "[[git]] checkout feature/<<projl:ORGANIZATION>>-sso",
+    "[[snmpget]] -v2c -c <<pw:CREDENTIAL>> <<h:HOSTNAME>> sysUpTime.0",
+    "[[onesixtyone]] -c community.txt <<ip:IP_ADDRESS>>   # hit: <<pw:CREDENTIAL>>",
 ]
 _OUTPUTS = [
     "[+] <<nb:HOSTNAME>>\\<<u:USERNAME>> (Pwn3d!)",
@@ -1320,6 +1334,18 @@ _SENTENCES = [
     "<<proj:ORGANIZATION>> goes live next month; the staging box is <<h:HOSTNAME>>",
     "The module [[kerberos::golden]] needs the [[krbtgt]] hash, which we do not have.",
     "Output was [[base64]]-encoded and sent over [[ssh2]].",
+    "SPN [[MSSQLSvc]]/<<h:HOSTNAME>>:1433 is registered to <<svc:USERNAME>>.",
+    "The certificate CN=<<h:HOSTNAME>>-SSL was issued by CN=<<nb:HOSTNAME>>-RootCA.",
+    "machine account <<h:HOSTNAME>>$ has unconstrained delegation",
+    "backup job <<h:HOSTNAME>>-daily failed; the replica <<h2:HOSTNAME>>-replica is three days behind",
+    "GPO <<nb:HOSTNAME>>-<<h:HOSTNAME>>-Baseline is linked at the domain root",
+    "DFS target <<nb:HOSTNAME>>-<<h:HOSTNAME>>-DFS still points at the old share",
+    "tunnel interface tun-<<h:HOSTNAME>>-01 comes up on boot",
+    "the <<projl:ORGANIZATION>> namespace has no network policy",
+    "logs are under /var/log/<<projl:ORGANIZATION>>/ and world-readable",
+    "pipeline <<projl:ORGANIZATION>>-deploy runs as <<svc:USERNAME>> on <<h:HOSTNAME>>",
+    "the read-only community string is <<pw:CREDENTIAL>>, read-write is <<pw2:CREDENTIAL>>",
+    "switches at <<org:ORGANIZATION>> all share the enable secret <<pw:CREDENTIAL>>",
 ]
 _JOINERS = [" ", "\n", "\n- ", "\n\n", " ", "\n* ", "\n", "; "]
 
@@ -1365,7 +1391,17 @@ _TOOL_LINES = [
     "[[certipy]] [[shadow]] auto -account <<u:USERNAME>> -dc-ip <<ip:IP_ADDRESS>>",
     "[[lsassy]] -d <<ad:DOMAIN>> -u <<u:USERNAME>> -p '<<pw:CREDENTIAL>>' <<ip:IP_ADDRESS>>",
     "[+] <<h:HOSTNAME>> ([[Windows Server 2019]]) vulnerable to [[CVE-2020-1472]]",
-    "target <<h:HOSTNAME>> session opened as <<nb:HOSTNAME>>\\<<u:USERNAME>>",
+    "target <<h:HOSTNAME>> session opened as <<nb:HOSTNAME>>\\<<u:USERNAME>>",    "[!] [[ESC8]] : Web Enrollment is enabled and Request Disposition is set to Issue",
+    "[!] Vulnerabilities: [[ESC4]], [[ESC6]], [[ESC11]]",
+    "checks: [[PetitPotam]], [[noPac]], [[PrintNightmare]], [[MS17-010]] against <<h:HOSTNAME>>",
+    "<<u:USERNAME>> [[pts/2]]        <<ip:IP_ADDRESS>>    09:41    1.00s  0.04s  0.00s [[w]]",
+    "<<u:USERNAME>>   [[tty1]]         2026-11-03 08:12",
+    "[[openssl]] [[x509]] -in server.crt -noout -subject -issuer",
+    "[[openssl]] [[s_server]] -accept 4433 -cert server.crt -key server.key",
+    "[[kubectl]] get pods -o [[wide]] --all-namespaces",
+    "wordlists: [[rockyou.txt]], [[SecLists]]/Passwords/[[xato-net-10-million-passwords.txt]]",    "[[coredns-5d78c9869d-hx7kp]]   1/1   Running   0   12d",
+    "deployment [[ingress-nginx-controller]] scaled to 3 replicas",
+    "certificate template [[SubCA]] allows [[Client Authentication]]",
 ]
 
 
@@ -1403,10 +1439,10 @@ def t_certipy(d: Doc, c: Ctx) -> None:
     p = c.person()
     d.f("$ [[certipy]] find -u <<upn:EMAIL_ADDRESS>> -p '<<pw:CREDENTIAL>>' -dc-ip <<ip:IP_ADDRESS>> -vulnerable\n",
         upn=f"{p.user}@{c.ad}", pw=c.password(), ip=c.host().ip)
-    d.f("[[Certipy v4.8.2]] - by [[Oliver Lyak]] ([[ly4k]])\n\nCertificate Authorities\n  0\n    CA Name      : <<ca:ORGANIZATION>>\n",
-        ca=f"{c.netbios}-{ca.name.upper()}-CA")
-    d.f("    DNS Name     : <<fqdn:DOMAIN>>\n    Certificate Subject : CN=<<ca2:ORGANIZATION>>, DC=<<a:ORGANIZATION>>, DC=<<b>>\n",
-        fqdn=c.fqdn(ca), ca2=f"{c.netbios}-{ca.name.upper()}-CA", a=c.slug, b=c.ad.split(".")[-1])
+    d.f("[[Certipy v4.8.2]] - by [[Oliver Lyak]] ([[ly4k]])\n\nCertificate Authorities\n  0\n    CA Name      : <<nb:HOSTNAME>>-<<cah:HOSTNAME>>-CA\n",
+        nb=c.netbios, cah=ca.name.upper())
+    d.f("    DNS Name     : <<fqdn:DOMAIN>>\n    Certificate Subject : CN=<<nb:HOSTNAME>>-<<cah:HOSTNAME>>-CA, DC=<<a:ORGANIZATION>>, DC=<<b>>\n",
+        fqdn=c.fqdn(ca), nb=c.netbios, cah=ca.name.upper(), a=c.slug, b=c.ad.split(".")[-1])
     d.f("Certificate Templates\n  0\n    Template Name : <<tpl>>\n    Enrollment Rights : <<nb:HOSTNAME>>\\[[Domain Users]]\n"
         "    [!] Vulnerabilities\n      [[ESC1]] : enrollee supplies subject\n    Owner : <<nb2:HOSTNAME>>\\<<own:USERNAME>>\n",
         tpl=r.choice(["UserAuth", "WebServerV2", "VPN-Client"]), nb=c.netbios, nb2=c.netbios, own=c.person().user)
@@ -1417,7 +1453,7 @@ def t_snmp(d: Doc, c: Ctx) -> None:
     r = c.r
     h = c.host()
     p = c.person()
-    d.f("$ [[snmpwalk]] -v2c -c <<comm:CREDENTIAL>> <<ip:IP_ADDRESS>> system\n", comm=f"{c.slug}{r.choice(['RO', '_ro', '2024', 'snmp'])}",
+    d.f("$ [[snmpwalk]] -v2c -c <<comm:CREDENTIAL>> <<ip:IP_ADDRESS>> system\n", comm=c.slug + r.choice(_pool(_SLUG_SUFFIX, c.split)),
         ip=h.ip)
     d.f("SNMPv2-MIB::sysDescr.0 = STRING: [[Cisco IOS Software, C2960X]] Version [[15.2(7)E3]]\n")
     d.f("SNMPv2-MIB::sysContact.0 = STRING: <<name:PERSON>> <<<mail:EMAIL_ADDRESS>>>\nSNMPv2-MIB::sysName.0 = STRING: <<fqdn:DOMAIN>>\n",
@@ -1435,8 +1471,8 @@ def t_tls_cert(d: Doc, c: Ctx) -> None:
     d.f(" 0 s:C = <<cc>>, L = <<city>>, O = <<org:ORGANIZATION>>, OU = IT, CN = *.<<cn:DOMAIN>>\n",
         cc=r.choice(["SK", "CZ", "DE", "AT"]), city=r.choice(["Bratislava", "Praha", "Wien", "Brno"]), org=c.org,
         cn=c.web)
-    d.f("   i:DC = <<b>>, DC = <<a:ORGANIZATION>>, CN = <<ca:ORGANIZATION>>\n---\nNew, [[TLSv1.3]], Cipher is [[TLS_AES_256_GCM_SHA384]]\n",
-        b=c.ad.split(".")[-1], a=c.slug, ca=f"{c.org} Issuing CA")
+    d.f("   i:DC = <<b>>, DC = <<a:ORGANIZATION>>, CN = <<ca:ORGANIZATION>> Issuing CA\n---\nNew, [[TLSv1.3]], Cipher is [[TLS_AES_256_GCM_SHA384]]\n",
+        b=c.ad.split(".")[-1], a=c.slug, ca=c.org)
     d.f("subjectAltName: DNS:<<san1:DOMAIN>>, DNS:<<san2:DOMAIN>>, email:<<mail:EMAIL_ADDRESS>>\n",
         san1=f"{sub}.{c.web}", san2=c.fqdn(c.host()), mail=c.person().email)
 

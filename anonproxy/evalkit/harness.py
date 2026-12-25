@@ -144,9 +144,11 @@ def format_reports(reports: list[Report], show: int = 0, details: bool = True) -
             lines.append(f"  {label:<14} {_pct(r._recall(c))}  caught {c['caught']:>5}  partial {c['partial']:>4}  "
                          f"missed {c['missed']:>5}  of {total}")
         if show:
-            if r.missed:
-                lines.append("  top leaked values: " + ", ".join(
-                    f"{v!r} ({lab}) x{n}" for (v, lab), n in r.missed.most_common(show)))
+            # per label, so one noisy label cannot hide what leaks in the others
+            for label in (*known, *sorted(set(r.by_label) - set(known))):
+                top = [(v, n) for (v, lab), n in r.missed.most_common() if lab == label][:show]
+                if top:
+                    lines.append(f"  leaked {label}: " + ", ".join(f"{v!r} x{n}" for v, n in top))
             if r.over:
                 lines.append("  top over-redacted: " + ", ".join(f"{v!r} x{n}" for v, n in r.over.most_common(show)))
             if r.keep_mangled:
