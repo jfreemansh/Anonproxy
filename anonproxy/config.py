@@ -67,7 +67,9 @@ class Settings:
     # Ordered backend chain. "regex" is the deterministic floor; the rest are
     # contextual. Out-of-box default needs no extra dependencies. Colleagues who
     # want more recall can set ANONPROXY_DETECTORS=regex,gliner or add piiranha /
-    # anonymizer-slm. Unknown or unavailable backends are skipped with a warning.
+    # anonymizer-slm. At start-up an unknown name, or a `ner` backend that cannot
+    # load, is an error (see detectors.chain_problems); other optional backends
+    # that fail to load on first use are skipped with a warning.
     detectors: list[str] = field(
         default_factory=lambda: _env_list("ANONPROXY_DETECTORS", ["regex", "ollama"])
     )
@@ -101,6 +103,9 @@ class Settings:
     # confidence may be three characters long even when contextual_min_len is
     # higher ("Jan", "Eva", "FS1"). Other backends are unaffected.
     contextual_trust: float = field(default_factory=lambda: _env_float("ANONPROXY_CONTEXTUAL_TRUST", 0.9))
+    # Once a PERSON is known, also replace the account names built from that
+    # name (first.last, flast, lastf, ...). See anonproxy/derive.py.
+    derive_usernames: bool = field(default_factory=lambda: _env_bool("ANONPROXY_DERIVE_USERNAMES", True))
 
     # Optional backends (only used if named in `detectors`).
     gliner_model: str = field(

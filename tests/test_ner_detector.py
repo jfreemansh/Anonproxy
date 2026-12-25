@@ -93,13 +93,15 @@ def test_decode_skips_special_tokens():
     assert [(s, e) for s, e, _, _ in decode_entities(text, offsets, LABELS, probs)] == [(0, 4)]
 
 
-def test_backend_is_registered_and_reports_why_it_is_unavailable(monkeypatch):
+def test_backend_is_registered_and_reports_why_it_is_unavailable(monkeypatch, tmp_path):
     monkeypatch.delenv("ANONPROXY_NER_MODEL", raising=False)
+    monkeypatch.setenv("ANONPROXY_MODELS_DIR", str(tmp_path))      # no installed model to fall back on
     s = Settings()
     s.detectors = ["regex", "ner"]
     ner = build_detectors(s)[1]
     assert ner.name == "ner" and ner.available() is False
-    assert "ANONPROXY_NER_MODEL" in ner.status()["detail"]
+    detail = ner.status()["detail"]      # no model, or (without the optional packages) no onnxruntime
+    assert "ANONPROXY_NER_MODEL" in detail or "pip install onnxruntime" in detail
 
 
 class _FakeTokenizer:

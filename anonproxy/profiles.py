@@ -31,6 +31,7 @@ _DEFAULTS = {
     "scope_file": "",
     "detectors": ["regex", "ollama"],
     "ollama_model": "qwen3:4b",
+    "ner_model": "",
     "ephemeral": False,
     "port": 8099,
     "notes": "",
@@ -50,6 +51,9 @@ class Profile:
     scope_file: str = _DEFAULTS["scope_file"]
     detectors: list[str] = field(default_factory=lambda: list(_DEFAULTS["detectors"]))
     ollama_model: str = _DEFAULTS["ollama_model"]
+    # Model for the "ner" backend: a path, or the name of a model installed with
+    # `anonproxy model install`. Empty = the default installed model.
+    ner_model: str = _DEFAULTS["ner_model"]
     ephemeral: bool = _DEFAULTS["ephemeral"]
     port: int = _DEFAULTS["port"]
     notes: str = _DEFAULTS["notes"]
@@ -69,6 +73,8 @@ class Profile:
         s.scope_file = self.scope_file
         s.detectors = list(self.detectors)
         s.ollama_model = self.ollama_model
+        if self.ner_model:
+            s.ner_model = self.ner_model
         s.ephemeral = self.ephemeral
         s.port = int(self.port)
         return s

@@ -21,6 +21,10 @@ High-value areas, if you want direction:
   original values is a data-integrity bug
 * vault confidentiality (`vault.py`, including the encrypted-at-rest path)
 * the local engine API / audit dashboard (`proxy/app.py`, `audit.py`)
+* model download and install (`models.py`) — anything that installs a file
+  other than the verified release asset, or writes outside the models folder
+* values the deterministic floor should catch and does not
+  (`detectors/regex_detector.py`, `derive.py`)
 
 ## Hardening recommendations for operators
 

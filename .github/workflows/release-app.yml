@@ -54,7 +54,7 @@ jobs:
           if [ "${{ matrix.verify_exec }}" = "true" ]; then
             PYTHONPATH="$APP/Contents/Resources" \
               "$APP/Contents/Frameworks/python/bin/python3" \
-              -c "import fastapi, uvicorn, httpx, cryptography; from anonproxy.vault import AESGCM"
+              -c "import fastapi, uvicorn, httpx, cryptography, numpy, onnxruntime, tokenizers; from anonproxy.vault import AESGCM"
             echo "embedded runtime imports OK"
           fi
 

@@ -97,9 +97,26 @@ while the value is swapped.
 
 **5. Layered, pluggable detection.** A deterministic regex floor (IPs, hashes,
 JWTs, cloud keys, FQDNs, MACs) plus a *configurable chain* of contextual backends
-and the consistency rescan. Contextual backends are additive: if one is down,
-regex + rescan carry on. See [Detection backends](#detection-backends).
+and the consistency rescan. Contextual backends are additive: if a network
+backend (Ollama) goes down mid-session, regex + rescan carry on; a backend that
+cannot load at all (no model, missing package) stops the proxy from starting
+rather than leaving it on regex alone. See [Detection backends](#detection-backends).
 (`anonproxy/detectors/`)
+
+**6. Names are followed through their other spellings.** Detection returns
+values, and a value caught once is replaced everywhere - so the deterministic
+layer also derives the forms a name takes elsewhere in the same engagement:
+
+* a person's name covers the logins built from it (`Zuzana Taylor` →
+  `zuzana_taylor`, `ztaylor`, `taylorz`, `zuzana.t`, with diacritics folded,
+  trailing digits and `adm_` style tags) - `anonproxy/derive.py`;
+* `ACME\jsmith` is two values, the domain and the account, so `jsmith` is the
+  same account to the model with or without the domain in front (generic
+  accounts such as `ACME\backup` stay one value, so "backup" is not replaced
+  as a word everywhere);
+* a Windows profile folder gives the account (`C:\Users\jnovak\...`), a UNC
+  path gives the server and keeps the share (`\\FS01\share`), and registry
+  hives and ordinary paths are left alone.
 
 ## Architecture
 
@@ -160,10 +177,20 @@ works even on machines without any Python installed.
 Switching clients = pick another engagement from the same menu (vaults stay
 isolated per client).
 
-*4 · Recommended extra* — install [Ollama](https://ollama.com) and pull a
-model (`ollama pull qwen3:4b`); detection then also catches bare hostnames,
-org names and unlabeled passwords, not just regex-shaped secrets. Without it
-everything still works — regex floor only.
+*4 · Recommended extra* — add a contextual detector, so bare hostnames, org
+names, people and unlabeled passwords are caught too, not just regex-shaped
+secrets. Either:
+
+```
+🛡️ menu ▸ Detection ▸ Download trained model      one-time, ~640 MB from this
+                                                   project's GitHub release
+🛡️ menu ▸ Detection ▸ Trained model (regex + ner)  for the selected engagement
+```
+
+which runs in-process with nothing else to install, or install
+[Ollama](https://ollama.com), pull a model (`ollama pull qwen3:4b`) and pick
+*Ollama model* in the same menu. Without either, everything still works on the
+regex floor only. The Detection menu needs a release newer than v0.3.0.
 
 *5 · Optional* — want the terminal CLI too (`anonproxy …`, `scripts/anon`
 profiles)? That's what options **B**/**C** below are for; completely separate
@@ -188,8 +215,11 @@ pip install .                 # or: pip install -r requirements.txt + python -m 
 python -m anonproxy wizard
 ```
 
-It asks for the engagement name, finds/pulls an Ollama model, writes a `.env`,
-and offers to launch the proxy.
+It asks for the engagement name and scope, offers the trained pentest model
+first (uses an installed one, or downloads the published one after asking),
+then optionally GLiNER2 and a local Ollama model, writes a `.env`, and offers
+to launch the proxy. If the trained model can't be set up it is left out of the
+chain and the wizard falls back to recommending GLiNER2.
 
 **C. Manual**
 
@@ -204,6 +234,14 @@ python -m anonproxy serve --engagement acme-2026
 ```bash
 ENGAGEMENT_ID=acme-2026 docker compose up -d
 docker compose exec ollama ollama pull qwen3:4b     # one-time
+```
+
+To run the container on the trained model instead, install a model on the host
+(`anonproxy model install <zip or folder>`) and add the override file, which
+mounts `~/.anonproxy/models` read-only and sets the chain to `regex,ner`:
+
+```bash
+ENGAGEMENT_ID=acme-2026 docker compose -f docker-compose.yml -f docker-compose.ner.yml up -d --build
 ```
 
 Then point your client at it:
@@ -239,9 +277,33 @@ scripts/anon close acme-web            # export JSON+CSV evidence + wipe vault
 `~/.anonproxy/profiles/`; `ANONPROXY_PROFILE_DIR` overrides). `up <profile>`
 without `--daemon` behaves like `serve` with the profile applied.
 
+To run a profile on the trained model instead of Ollama, install the model once
+and switch the profile's chain:
+
+```bash
+scripts/anon model fetch                                        # download the published model (GitHub release)
+scripts/anon model install ~/Downloads/anonproxy-ner-run.zip    # ...or your own: zip, folder or https URL
+scripts/anon model list                                         # * marks the default
+scripts/anon profile set acme-web --detectors regex,ner         # or: profile new ... --detectors regex,ner
+scripts/anon verify --profile acme-web                          # check that exact chain
+```
+
+Models live in `~/.anonproxy/models/<name>/`; a profile uses the default one
+unless its `ner_model` names another (installed name or path). `model fetch`
+takes the newest release of this repository whose tag starts with `models-`
+(`--tag`, `--asset`, `--repo` or `ANONPROXY_MODELS_REPO` pick another) and
+installs it only if it matches the SHA-256 GitHub records for the file.
+Maintainers publish one with
+`gh release create models-v1 <model zip> --title "pentest-ner models"`. `up`, `serve`
+and `verify --profile` refuse to start when a detector in the chain cannot
+load (no model, missing package) rather than running on regex alone.
+
 On macOS there's also a **native status-bar app** — pick an engagement,
-Start/Stop, ＋ **New engagement…** (a real form: name, scope terms, port,
-notes, ephemeral toggle), copy client env, open `/audit`, run `verify`, and
+Start/Stop, ＋ **New engagement…** (a real form: name, scope terms, detection,
+port, notes, ephemeral toggle), a **Detection** menu that switches the selected
+engagement between the trained model, Ollama, both, or regex only and has
+**Download trained model** (or install one from a zip or folder), copy
+client env, open `/audit`, run `verify` on the selected engagement's chain, and
 one-click **Export & archive vault…** close-out. Prebuilt `Anonbar-macos-arm64.zip`
 and `Anonbar-macos-intel.zip` (Python runtime and dependencies *embedded* — the
 machine needs nothing installed) live on the
@@ -399,6 +461,7 @@ a session.
 | `ANONPROXY_SCOPE` | *(empty)* | Comma list of client domains/hostnames/orgs always anonymized. |
 | `ANONPROXY_SCOPE_FILE` | *(empty)* | File of scope terms (one per line, optional `value=TYPE`). |
 | `ANONPROXY_CONTEXTUAL_MIN_LEN` | `4` | Contextual single-token findings shorter than this are dropped as noise (`db`, `sql`). Scope terms and regex matches bypass it. |
+| `ANONPROXY_DERIVE_USERNAMES` | `1` | Once a person's name is known, also replace the account names built from it (`first.last`, `first_last`, `flast`, `lastf`, `firstl`; diacritics folded, any case, trailing digits, `adm_` style tags). Set `0` to turn off. |
 | `ANONPROXY_DETECTORS` | `regex,ollama` | Backend chain (see [Detection backends](#detection-backends)). |
 | `LLM_ENABLED` | `true` | `false` = drop the Ollama backend. |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama endpoint. |
@@ -406,7 +469,10 @@ a session.
 | `GLINER_MODEL` | `urchade/gliner_multi_pii-v1` | GLiNER model (if enabled). |
 | `PIIRANHA_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Piiranha model (if enabled). |
 | `ANONYMIZER_SLM_MODEL` | `anonymizer-slm` | Ollama name of the imported Anonymizer SLM. |
-| `ANONPROXY_NER_MODEL` | *(unset)* | Exported model directory (or a specific `.onnx` file in it) for the `ner` backend. |
+| `ANONPROXY_NER_MODEL` | *(unset)* | Model for the `ner` backend: the name of an installed model, a model folder, or a specific `.onnx` file. Unset = the default model installed with `anonproxy model install`. A profile's `ner_model` overrides it. |
+| `ANONPROXY_MODELS_DIR` | `~/.anonproxy/models` | Where `anonproxy model install` keeps trained models. |
+| `ANONPROXY_MODELS_REPO` | `jfreemansh/Anonproxy` | GitHub repository whose newest `models-*` release `anonproxy model fetch` downloads from. |
+| `ANONPROXY_ALLOW_DEGRADED` | `0` | `1` lets `up` / `serve` start even when a detector in the chain cannot load; by default they refuse. |
 | `ANONPROXY_NER_THRESHOLD` | `0.5` | Entity probability at which `ner` flags a token. Lower catches more and over-redacts more. |
 | `ANONPROXY_TOLERANT` | `true` | Tolerant restoration (vs. exact). |
 | `ANONPROXY_EPHEMERAL` | `false` | In-memory vault, nothing on disk. |
@@ -424,9 +490,13 @@ a session.
 
 Detection is a configurable chain set by `ANONPROXY_DETECTORS` (the wizard asks
 too). The regex floor is always on and always first; everything else is
-optional, lazily loaded, and skipped with a warning if its dependency or model
-isn't present — so the default never breaks. Pick the trade-off your colleague
-wants:
+optional and lazily loaded. `up` and `serve` refuse to start when the chain
+names a detector that does not exist, or the in-process `ner` backend cannot
+load its packages or model - the alternative was a proxy quietly running on
+regex alone (`ANONPROXY_ALLOW_DEGRADED=1` restores skip-and-warn). The other
+optional backends load on first use and are skipped with a warning if their
+dependency is missing; Ollama is re-checked per request. Pick the trade-off
+your colleague wants:
 
 | Backend | Catches | Cost / setup |
 |---|---|---|
@@ -437,7 +507,7 @@ wants:
 | `gliner` | zero-shot person/org/username/hostname/email — the older urchade model, but because it's zero-shot you can *ask* it for `hostname`/`organization`, which `gliner2` can't be asked for | `pip install "anonproxy[gliner]"`, CPU-friendly |
 | `piiranha` | high-accuracy passwords/emails/usernames (6 languages) | `pip install "anonproxy[piiranha]"` (torch) |
 | `anonymizer-slm` | purpose-built PII detect+replace (Eternis Qwen3 fine-tune) | import GGUF via `models/anonymizer-slm.Modelfile` |
-| `ner` | hostname / org / person / username / unlabelled credential, from a small encoder you fine-tune on the synthetic pentest corpus (see `training/`); one forward pass per chunk, deterministic, no daemon | `pip install "anonproxy[ner]"` (ONNX Runtime, no torch) + a trained model in `ANONPROXY_NER_MODEL` |
+| `ner` | hostname / org / person / username / unlabelled credential, from a small encoder you fine-tune on the synthetic pentest corpus (see `training/`); one forward pass per chunk, deterministic, no daemon | `anonproxy model fetch` downloads the published model (or train your own, see `training/`). Packages: in `requirements.txt`; with pip, `pip install "anonproxy[ner]"` (ONNX Runtime, no torch) |
 
 All four transformer backends (`gliner`, `gliner2`, `piiranha`, `openai-privacy-filter`)
 chunk large inputs internally — a transformer has a fixed context window, and
@@ -609,15 +679,52 @@ how many tool names / versions / timestamps were mangled, and the latency. It sc
 detection — the vault's consistency rescan is deliberately not allowed to help.
 
 You can score your own captures too: label them locally in the `secrets` format documented in
-`anonproxy/evalkit/harness.py`. Keep that file on your machine.
+`anonproxy/evalkit/harness.py`. Keep that file on your machine. For real data you have not labelled,
+use the local real-data test below.
 
 `training/` uses the same corpus to fine-tune the model behind the `ner` backend.
+
+### Test on real data, locally (`anonproxy.evalkit.realworld`)
+
+The synthetic corpus tells you how a chain does on data it was built for. To see how it does on *your*
+engagement data without that data leaving the machine, point the real-data test at a folder or a Burp
+export. It anonymizes each file with the chain under test, sends only the anonymized text to a model
+served by your local Ollama, restores the answer, and looks for leaks:
+
+```bash
+ollama pull llama3.1:8b                       # any model other than the one the ollama detector uses
+python -m anonproxy.evalkit.realworld ~/engagements/acme/ burp-export.xml \
+    --upstream-model llama3.1:8b \
+    --chain regex,ner --ner-model ~/.anonproxy/models/pentest-ner-normal/model.int8.onnx \
+    --must-not-leak acme-terms.txt --audit-chain regex,ollama
+```
+
+It reads Burp "save items" XML, HAR files, `.docx`, `.pdf` (when `pdftotext` is installed) and any text
+file; folders are walked recursively and binary files and bodies are skipped. With no labels to score
+against, it checks five things:
+
+| Check | What it catches |
+|---|---|
+| `--must-not-leak FILE` | A list you write, one term per line (client name, domains, hosts, people). Any occurrence left in the anonymized text is a leak. The list is only used to check, unless you add `--use-scope`. |
+| Variant of a replaced value | `DC01` was replaced but `dc01` was left behind. |
+| Piece of a replaced value | `acme.local` was replaced but `acme` still appears on its own. |
+| `--audit-chain CHAIN` | A second chain re-reads the anonymized text; what it still flags is listed for review. |
+| Round trip | The restored text equals the original, and the model's answer has no surrogate left in it. |
+
+Nothing leaves the machine: the Ollama endpoint (and `--proxy`, e.g. Burp on `http://127.0.0.1:8080`
+if you want the exchange logged) must resolve to a loopback address or the run refuses to start, and
+proxy environment variables are ignored. `--no-upstream` skips the model and only runs the checks;
+`--compare-raw` also asks the model with the raw text so you can compare answer quality.
+
+Results go to `~/.anonproxy/realtest/<timestamp>/`. `summary.txt` holds counts and entity types only and
+is safe to share. `details/` holds the anonymized pieces, the answers, the mapping table and the leak
+candidates with **real values** — keep it local (`--no-details` skips it).
 
 
 ## Tests
 
 ```bash
-python3 -m pytest -q                    # 170+ tests: round-trip, streaming, proxy, audit, verify, detectors, tool-calls, vault, profiles, llm_detector, webapp, scope, config, polish, regressions
+python3 -m pytest -q                    # 280+ tests: round-trip, streaming, proxy, audit, verify, detectors, tool-calls, vault, profiles, llm_detector, webapp, scope, config, evalkit gate, trained-model backend, models, derived names, real-data test, regressions
 python3 scripts/benchmark_roundtrip.py  # naive vs tolerant pass-rate table
 ```
 

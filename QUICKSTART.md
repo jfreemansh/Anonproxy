@@ -31,11 +31,27 @@ pip install -r requirements.txt
 python -m anonproxy wizard
 ```
 
-The wizard asks a few simple questions (client name, which model, etc.) and
-starts everything for you. That's it.
+The wizard asks a few simple questions (client name, whether to download the
+trained model, etc.) and starts everything for you. That's it.
 
 > Prefer not to answer questions? Just run:
 > `python -m anonproxy serve --engagement my-client`
+
+### The trained model (no Ollama needed)
+
+The wizard offers this for you. To do it by hand: the project publishes a small model trained to spot hostnames, company names,
+people, account names and passwords in pentest output. It runs inside
+Anonproxy itself. Download it once (about 640 MB, from this project's GitHub
+release - nothing of yours is sent anywhere) and tell Anonproxy to use it:
+
+```bash
+python -m anonproxy model fetch
+ANONPROXY_DETECTORS=regex,ner python -m anonproxy serve --engagement my-client
+```
+
+Put `ANONPROXY_DETECTORS=regex,ner` in your `.env` to make it permanent. If the
+model is missing, Anonproxy refuses to start and says why, instead of running
+with less protection than you asked for.
 
 ## Tell it your scope (do this — it's the big one)
 
@@ -119,8 +135,15 @@ separate optional add-on for people who specifically test traffic inside Burp.
 There is no cloud component except the AI you were already using.
 
 **What if I don't install the local Ollama model?** It still works — the built-in
-pattern matching catches IPs, hashes, keys, emails and FQDNs. The local model
-just adds extra coverage for things like bare hostnames and names in prose.
+pattern matching catches IPs, hashes, keys, emails and FQDNs. A local model
+(Ollama, or the trained model above) adds coverage for things like bare
+hostnames and names in prose.
+
+**Can I try it on my own real data first?** Yes, without anything leaving your
+machine: `python -m anonproxy.evalkit.realworld <folder or Burp export>
+--upstream-model <a local Ollama model>` anonymizes your files, sends only the
+anonymized text to a model on your own computer, and reports what leaked. See
+README → "Test on real data, locally".
 
 **Is this a guarantee?** No tool is. It's a strong safety layer. Always follow
 your NDA and engagement rules, and use `verify` and the audit page to check.

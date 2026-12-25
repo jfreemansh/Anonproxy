@@ -58,8 +58,10 @@ class RegexDetector:
     def available(self) -> bool:
         return True
 
-    def detect(self, text: str) -> list[Match]:
-        return regex_detect(text)
+    takes_raw = True   # detect() accepts the original next to the engine's unescaped copy
+
+    def detect(self, text: str, raw: str | None = None) -> list[Match]:
+        return regex_detect(text, raw)
 
     def status(self) -> dict:
         return {"available": True, "detail": "deterministic regex floor"}
@@ -148,5 +150,30 @@ def build_detectors(settings) -> list:
     return detectors
 
 
+def chain_problems(settings) -> list[str]:
+    """Why the configured chain cannot run as written; empty when it can.
+
+    ``build_detectors`` skips a backend it cannot build and logs a warning,
+    which for a proxy means quietly running with less detection than the
+    profile asked for. Start-up paths call this first and refuse instead.
+    Network backends (Ollama) are not probed: they may come up later.
+    """
+    problems = []
+    for name in dict.fromkeys(str(n).strip().lower() for n in settings.detectors):
+        if not name or name == "regex":
+            continue
+        factory = _REGISTRY.get(name)
+        if factory is None:
+            problems.append(f"{name}: unknown detector (known: {', '.join(sorted(_REGISTRY))})")
+            continue
+        try:
+            det = factory(settings)
+            if getattr(det, "preload", False) and not det.available():
+                problems.append(f"{name}: {det.status().get('detail') or 'cannot load'}")
+        except Exception as e:   # missing optional dependency, bad config
+            problems.append(f"{name}: {e}")
+    return problems
+
+
 __all__ = ["Match", "chunk_text", "regex_detect", "LLMDetector", "RegexDetector",
-           "build_detectors"]
+           "build_detectors", "chain_problems"]

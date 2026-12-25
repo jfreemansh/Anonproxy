@@ -37,11 +37,39 @@ python -m anonproxy.evalkit generate --split train --n 1000  --seed 2 --out dev.
 python training/train_ner.py --train train.jsonl --dev dev.jsonl --out pentest-ner
 ```
 
+## Use and publish the model
+
+A training run leaves a folder (and zip) holding `model.onnx`, `model.int8.onnx`, `tokenizer.json`,
+`labels.json` and `metrics.json`. On the machine that will use it:
+
+```bash
+python -m anonproxy model install <zip or folder>       # copies it to ~/.anonproxy/models/ and makes it the default
+python -m anonproxy.evalkit run --data eval.jsonl --chain regex --chain regex,ner
+python -m anonproxy profile set <profile> --detectors regex,ner
+```
+
+`model.onnx` (full precision) is used when both files are present: it misses less and takes about twice
+the time. Point a profile's `ner_model` at `model.int8.onnx` for the faster one.
+
+To give the model to everyone else, attach the zip to a GitHub release whose tag starts with `models-`
+(the files are too large for the repository itself). `anonproxy model fetch` and the menu bar's
+*Download trained model* take the newest such release and verify the download against the SHA-256 GitHub
+records for it:
+
+```bash
+gh release create models-v2 <model zip> --title "pentest-ner models" --notes "trained on synthetic data"
+```
+
+Upload one zip per release, or name the synthetic-only one `...normal...`; keep the attribution below in
+the release notes.
+
 ## Rules
 
 - **Synthetic data only for training.** Never upload engagement data to a hosted runtime.
-- **Real data is for local evaluation.** Label a capture on your own machine in the `secrets` format
-  (see `anonproxy/evalkit/harness.py`) and run the harness on it there.
+- **Real data is for local evaluation.** `python -m anonproxy.evalkit.realworld <folder or Burp export>`
+  runs your own captures through a chain and a local Ollama model without labels (README → "Test on real
+  data, locally"). For exact scores, label a capture on your own machine in the `secrets` format (see
+  `anonproxy/evalkit/harness.py`) and run the harness on it there. Share only the counts.
 - **Extend the generator, not the model.** When the harness shows a leak on real output, add a template for
   that tool to `anonproxy/evalkit/synth.py` and retrain. Keep a few templates `heldout=True` so the eval
   split still measures generalisation.

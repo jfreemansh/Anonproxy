@@ -161,9 +161,50 @@ _rule("DOMAIN",
 # --- Windows domain accounts ----------------------------------------------
 # The backslash must not open an escape sequence: bodies arrive JSON-
 # serialized, so \n / \r / \" are line breaks and quotes, not CORP\user.
-_rule("HOSTNAME", r"(?i)\b([A-Za-z0-9.-]{2,30})\\(?=" + _WELLKNOWN + r"\b)", group=1)   # CORP\Domain Users -> CORP
-_rule("USERNAME",
-      r"\b[A-Za-z0-9.-]{2,30}\\(?![nrt\"'\\])(?!(?i:" + _WELLKNOWN + r")\b)[A-Za-z0-9._-]{2,30}\b")   # CORP\jsmith
+# --- AD certificate authorities ----------------------------------------------
+# AD CS names a CA "<NetBIOS domain>-<server>-CA" by default (CORP-DC01-CA), so
+# the name carries both the client's domain and a server name. Everything before
+# the "-CA" is taken as one value. First where the context says it is a CA name
+# (certipy / certutil output, a certificate subject or issuer, the -ca argument),
+# then bare, where it needs at least two parts and an upper-case "-CA".
+_CA_PREFIX = r"([A-Za-z0-9][A-Za-z0-9-]{1,62}?)-CA\b"
+_rule("HOSTNAME", r"(?i)\bCA Name\s*:\s*" + _CA_PREFIX, group=1)
+_rule("HOSTNAME", r"(?i)\bCN\s*=\s*" + _CA_PREFIX, group=1)
+_rule("HOSTNAME", r"(?<![\w-])-ca\s+" + _CA_PREFIX, group=1)
+_rule("HOSTNAME", r"\b([A-Za-z0-9]+(?:-[A-Za-z0-9]+)+)-CA\b", group=1)
+# Words that make up a CA's role, not a client's name: "Issuing-Root-CA".
+_CA_GENERIC: frozenset[str] = frozenset({
+    "root", "sub", "subordinate", "issuing", "enterprise", "standalone", "policy", "intermediate", "global",
+    "public", "private", "test", "dev", "online", "offline", "internal", "external", "demo", "example", "lab",
+    "my", "the", "ca",
+})
+
+# --- Windows names: profiles, UNC hosts, DOMAIN\account ---------------------
+# A profile folder is the account name: C:\Users\jnovak\Desktop, also with the
+# doubled backslashes of JSON (C:\\Users\\jnovak) or C:/Users/jnovak. Only with
+# a backslash or a drive letter in front - "/users/profile" is a web route.
+_PROFILE_NAME = (r"(?!(?:Public|Default(?: User)?|All Users|defaultuser\d*|DefaultAppPool|admin|user|test|temp)"
+                 r"(?![\w.-]))([A-Za-z0-9_][A-Za-z0-9._-]{0,30}[A-Za-z0-9_$])(?![\w-])")
+_rule("USERNAME", r"(?i)\\(?:Users|Documents and Settings)\\{1,2}" + _PROFILE_NAME, group=1)
+_rule("USERNAME", r"(?i)\b[A-Z]:/Users/" + _PROFILE_NAME, group=1)
+# \\FS01\share (or \\\\FS01\\share in JSON): the server is the sensitive part,
+# the share name stays. Dotted hosts and addresses belong to the DOMAIN / IP rules.
+_rule("HOSTNAME", r"(?<![\\\w])(?:\\\\\\\\|\\\\)(?=[0-9-]*[A-Za-z])([A-Za-z0-9][A-Za-z0-9-]{1,14})(?=\\{1,2}[\w$.-])",
+      group=1)
+# DOMAIN\account. The left side must start a token of its own: in C:\Users\x,
+# \\FS01\share and HKLM\SAM\Domains the backslash separates path components,
+# not a domain from an account. Neither side may run on into a longer path.
+_DOM = r"(?<![\\/\w.-])([A-Za-z0-9][A-Za-z0-9.-]{1,29})\\"
+_rule("HOSTNAME", r"(?i)" + _DOM + r"(?=" + _WELLKNOWN + r"\b)", group=1)                 # CORP\Domain Users -> CORP
+# CORP\jsmith is two names: the domain and the account each get their own
+# surrogate (see _domain_account), so "jsmith" is the same account to the model
+# upstream whether or not the domain is written in front of it.
+_PAIR = "DOMAIN\\ACCOUNT"
+_rule(_PAIR, _DOM + r"(?![nrt\"'\\])(?!(?i:" + _WELLKNOWN + r")\b)(?![\w.$-]*\\)([A-Za-z0-9._-]{2,30})\b")
+# The same pair as JSON writes it, "CORP\\jsmith". With the backslash doubled,
+# a following n / r / t cannot be an escape, so those names are allowed here.
+_rule("HOSTNAME", r"(?i)" + _DOM + r"\\(?=" + _WELLKNOWN + r"\b)", group=1)
+_rule(_PAIR, _DOM + r"\\(?![\"'\\])(?!(?i:" + _WELLKNOWN + r")\b)(?![\w.$-]*\\)([A-Za-z0-9._-]{2,30})\b")
 
 # Labeled usernames: "username":"nickkilla", log=nickkilla&, user=jsmith —
 # the label is right there, no model needed. Two branches, tuned against
@@ -252,9 +293,67 @@ _PUBLIC_HOSTS: frozenset[str] = frozenset({
 _BUILTIN_ACCOUNTS: frozenset[str] = frozenset({
     "root", "administrator", "guest", "anonymous", "nobody", "system", "www-data", "krbtgt", "daemon",
 })
+# Left of a backslash, these are a folder, a registry hive or a built-in
+# authority - never a client's domain.
+_NOT_A_DOMAIN: frozenset[str] = frozenset({
+    "hklm", "hkcu", "hkcr", "hku", "hkcc", "hkey_local_machine", "hkey_current_user", "hkey_classes_root",
+    "hkey_users", "hkey_current_config", "system", "software", "sam", "security", "microsoft", "windows",
+    "system32", "syswow64", "program", "files", "programdata", "appdata", "local", "roaming", "temp", "tmp",
+    "users", "desktop", "documents", "downloads", "inetpub", "wwwroot", "sysvol", "netlogon", "policies",
+    "scripts", "tools", "bin", "lib", "src", "authority", "builtin", "service", "apppool", "workgroup",
+    "currentcontrolset", "currentversion", "services", "classes", "wow6432node",
+})
+_FILE_EXT = re.compile(
+    r"(?i)\.(?:exe|dll|sys|ps1|psm1|bat|cmd|vbs|js|py|sh|txt|log|ini|inf|xml|json|ya?ml|conf|config|cfg|csv|dat|db|"
+    r"sql|bak|tmp|zip|7z|rar|tar|gz|pdf|docx?|xlsx?|pptx?|msi|lnk|pem|pfx|p12|cer|crt|key|kdbx|dit|hiv|sav|evtx|"
+    r"dmp|html?|aspx?|php|jar|war|png|jpe?g|gif)$")
 _URL_HOST = re.compile(r"://([^/:?#\s]+)")
 # Values that stand in for a missing or masked secret.
 _PLACEHOLDER = re.compile(r"(?i)^(?:[*x•.\-]{4,}|\(null\)|<[a-z ]+>|\[[a-z ]+\]|redacted|none|n/a|null)$")
+
+
+# Account names that are a role, a product or an everyday word. On their own
+# they would be replaced wherever the word occurs for the rest of the
+# engagement ("backup", "scanner"), so CORP\backup stays one value.
+_GENERIC_ACCOUNTS: frozenset[str] = frozenset({
+    "admin", "adm", "backup", "backups", "service", "services", "svc", "scanner", "scan", "test", "tester", "testing",
+    "user", "users", "support", "helpdesk", "operator", "sql", "sqlservice", "web", "www", "ftp", "mail", "smtp",
+    "print", "printer", "deploy", "build", "jenkins", "ansible", "monitor", "monitoring", "nagios", "zabbix",
+    "veeam", "sync", "share", "public", "temp", "default", "install", "setup", "kiosk", "reception", "info",
+    "office", "sales", "finance", "dev", "developer", "prod", "stage", "staging", "demo", "master", "security",
+    "audit", "oracle", "postgres", "mysql", "mssql", "apache", "nginx", "tomcat", "exchange", "sharepoint",
+    "john", "git", "docker", "vagrant", "ubuntu", "kali", "student", "training", "guest", "owner", "manager",
+    "local", "remote", "report", "reports", "api", "app", "application", "database", "server", "client",
+})
+_FQDN = re.compile(r"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
+
+
+def _domain_account(m: "re.Match", raw: str | None = None) -> list[tuple[int, int, str, str]]:
+    """Spans for one DOMAIN\\account match: the two names separately, the pair
+    as one value where splitting would do harm, or nothing for a path."""
+    whole, left, right = m.group(0), m.group(1), m.group(2)
+    if raw is not None and raw[max(0, m.start() - 2):m.start()] in ("\\n", "\\r", "\\t"):
+        # Seen only because the engine blanked a literal \n / \r / \t in front.
+        # In C:\Users\rnovak\Desktop that "escape" is a path separator and
+        # "novak\Desktop" is no account. Text that really writes a line break
+        # as \n also doubles its backslashes, so only the doubled form counts,
+        # and not when the escape itself follows a backslash (C:\\Users\\rnovak).
+        doubled = "\\\\" in whole
+        if not doubled or raw[max(0, m.start() - 3):m.start() - 2] == "\\":
+            return []
+    if raw is not None and raw[m.end():m.end() + 1] == "\\":
+        return []        # ...\Motors\Icarus\notes.txt: the path runs on, the copy only hid the "\n" of "\notes"
+    low_l, low_r = left.lower(), right.lower()
+    if whole.lower().replace("\\\\", "\\") in SAFE_WORDS or _benign("USERNAME", whole) or _benign("HOSTNAME", left):
+        return []                                   # placeholder, built-in authority, path or file
+    domain = (m.start(1), m.end(1), left, "DOMAIN" if _FQDN.fullmatch(left) else "HOSTNAME")
+    if low_r in _BUILTIN_ACCOUNTS:
+        return [domain]                             # CORP\root: the domain is the client's, the account is everyone's
+    if len(left) < 3 or len(right) < 4 or low_r in _GENERIC_ACCOUNTS or low_r in SAFE_WORDS or low_l in SAFE_WORDS:
+        # "AD" or "backup" as a word of its own is too common to replace
+        # everywhere, and leaving it in clear would leak it: keep the pair whole.
+        return [(m.start(), m.end(), whole, "USERNAME")]
+    return [domain, (m.start(2), m.end(2), right, "USERNAME")]
 
 
 def _benign(entity_type: str, value: str) -> bool:
@@ -266,11 +365,20 @@ def _benign(entity_type: str, value: str) -> bool:
     if entity_type == "CREDENTIAL":
         return bool(_PLACEHOLDER.match(value))
     if entity_type == "USERNAME":
+        if "\\" in value:                       # DOMAIN\account
+            left, right = value.lower().split("\\", 1)
+            if left in _NOT_A_DOMAIN or _FILE_EXT.search(right):
+                return True                     # Files\Common, scripts\run.ps1, HKLM\SAM
         return value.lower() in _BUILTIN_ACCOUNTS
+    if entity_type == "HOSTNAME":
+        return value.lower() in _NOT_A_DOMAIN or all(part in _CA_GENERIC for part in value.lower().split("-"))
     return False
 
 
-def detect(text: str) -> list["Match"]:
+def detect(text: str, raw: str | None = None) -> list["Match"]:
+    """``raw`` is the original when ``text`` is the engine's same-length copy
+    with literal escapes blanked; rules that split a match into bare names use
+    it to tell a real token start from a path separator."""
     from . import Match  # local import avoids circular import at module load
 
     spans: list[tuple[int, int, str, str]] = []  # (start, end, text, type)
@@ -290,6 +398,14 @@ def detect(text: str) -> list["Match"]:
 
     for entity_type, pattern, group in _RULES:
         for m in pattern.finditer(text):
+            if entity_type == _PAIR:
+                # Each name on its own merits: when an earlier rule already has
+                # the domain ("corp.local\\mkovac"), the account is still taken.
+                for part in _domain_account(m, raw):
+                    if not overlaps(part[0], part[1]):
+                        occupied.append(part[:2])
+                        spans.append(part)
+                continue
             start, end = m.span(group)
             if start < 0:
                 continue

@@ -2,11 +2,13 @@
 The engine: detect -> vault -> replace (anonymize) and the tolerant reverse
 (deanonymize).  Sync API; the proxy calls it from a thread.
 
-Three things make this more reliable than match/replace:
+Four things make this more reliable than match/replace:
 
 * **Consistency rescan** — every value the vault has *ever* seen this engagement
   is re-detected in new text, so an entity caught once (by regex or the LLM) is
   caught every time afterwards, even if a layer would miss it on its own.
+* **Derived account names** — a person's name found once also covers the
+  logins built from it (``first.last``, ``flast``, ...), see ``derive.py``.
 * **Single-pass replacement** — all originals are replaced in one left-to-right
   regex scan (longest first), so substitutions can't cascade into each other.
 * **Tolerant restoration** — see ``restorer.py``.
@@ -22,6 +24,7 @@ from typing import Optional
 from urllib.parse import unquote
 
 from .config import Settings
+from .derive import derived_usernames
 from .detectors import LLMDetector, build_detectors
 from .restorer import StreamRestorer, TolerantRestorer
 from .vault import Vault
@@ -81,7 +84,10 @@ def _unescape_copy(text: str) -> str:
 def _bounded(o: str) -> str:
     pat = re.escape(o)
     if o[:1].isalnum() or o[:1] == "_":
-        pat = r"(?:(?<!\w)|(?<=%[0-9a-fA-F]{2})|(?<=\\[nrt]))" + pat
+        # ...or glued to a one-letter option: "mysql -uroot -pSecret1 -hdb01". The
+        # flag letter is a word character, so without this a value the detectors
+        # found there was never replaced.
+        pat = r"(?:(?<!\w)|(?<=%[0-9a-fA-F]{2})|(?<=\\[nrt])|(?<=(?<![\w-])-[A-Za-z]))" + pat
     if o[-1:].isalnum() or o[-1:] == "_":
         pat = pat + r"(?!\w)"
     return pat
@@ -99,6 +105,7 @@ def replacement_pattern(originals) -> re.Pattern:
     once correctly detected.
     The same holds for a value glued to a literal backslash escape (``\\n``,
     ``\\r``, ``\\t``).
+    And for a value glued to a one-letter command-line option (``-pSecret1``).
 
     Shared by ``Engine.anonymize`` and the eval harness, so the harness scores
     exactly the characters the proxy would replace.
@@ -182,7 +189,8 @@ class Engine:
                     if decoded != text:
                         matches = list(matches) + list(det.detect(decoded))
                     if unescaped != text:
-                        clean = list(det.detect(unescaped))
+                        clean = list(det.detect(unescaped, raw=text) if getattr(det, "takes_raw", False)
+                                     else det.detect(unescaped))
                         # A raw match that only exists because it swallowed the
                         # escape letter ("ndc01.corp.local" from "\ndc01.corp.local")
                         # is dropped in favour of the clean one, so the host keeps
@@ -254,13 +262,37 @@ class Engine:
             if word in from_regex:
                 continue
             for fe in from_regex:
-                if len(fe) >= 6 and fe in word and fe != word \
-                        and _LABELISH.match(word.replace(fe, "", 1)):
+                rest = word.replace(fe, "", 1) if len(fe) >= 6 and fe in word and fe != word else None
+                # The leftover must really be a label: it has a separator, quote
+                # or space in it. A workstation named after its user ("LT-jnovak",
+                # "jnovak-pc" next to the account "jnovak") is a name of its own.
+                # A bare space only counts around a secret ("Bearer <token>"):
+                # "Acme Motors" is not a label for a host called "Motors".
+                if rest is not None and _LABELISH.match(rest) and re.search(
+                        r"[:=]" if entities.get(fe) not in ("TOKEN", "HASH", "CREDENTIAL") else r"[:=\s\"']", rest):
                     del entities[word]
                     self._confidence.pop(word, None)
                     break
 
-        return self._filter(entities, from_regex)
+        kept = self._filter(entities, from_regex)
+
+        # 5) account names built from a known person's name (see derive.py):
+        #    "Zuzana Taylor" caught here or earlier in the engagement also
+        #    covers zuzana_taylor / ztaylor / taylorz wherever they turn up.
+        if getattr(self.settings, "derive_usernames", True):
+            persons = [w for w, t in kept.items() if t == "PERSON"]
+            persons += [o for o, t in self.vault.known_originals() if t == "PERSON"]
+            # people listed in the scope seed ("Zuzana Taylor=PERSON") count
+            # from the first request, before their name has appeared anywhere
+            for det in self.detectors:
+                persons += [term for term, t in getattr(det, "_terms", ()) if t == "PERSON"]
+            if persons:
+                copy = _unescape_copy(text) if "\\" in text else text
+                for account in derived_usernames(copy, persons, _SAFE):
+                    if account not in kept and account in text:
+                        kept[account] = "USERNAME"
+                        self._confidence[account] = 1.0
+        return kept
 
     def _filter(self, entities: dict[str, str], from_regex: set[str]) -> dict[str, str]:
         # floor for contextual findings: a lone token shorter than this is more

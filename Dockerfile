@@ -11,7 +11,10 @@ RUN pip install --no-cache-dir .
 
 # vault lives here; mount a volume to persist mappings across restarts
 ENV ANONPROXY_VAULT_DIR=/data/vaults
-RUN useradd -r -u 10001 -m anonproxy && mkdir -p /data/vaults && chown -R anonproxy:anonproxy /data/vaults /app
+# trained models for the `ner` backend: mount a host folder here (read-only is enough)
+ENV ANONPROXY_MODELS_DIR=/data/models
+RUN useradd -r -u 10001 -m anonproxy && mkdir -p /data/vaults /data/models \
+    && chown -R anonproxy:anonproxy /data/vaults /app
 VOLUME ["/data/vaults"]
 
 USER anonproxy

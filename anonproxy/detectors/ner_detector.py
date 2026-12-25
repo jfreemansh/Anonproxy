@@ -105,17 +105,13 @@ class NerDetector:
         self._reason = ""
         self._onnx_path = ""
 
+    preload = True       # in-process: if it cannot load at start-up it never will (see chain_problems)
+
     def _resolve(self) -> Path:
-        raw = (getattr(self.settings, "ner_model", "") or "").strip()
-        if not raw:
-            raise RuntimeError("ANONPROXY_NER_MODEL is not set")
-        path = Path(raw).expanduser()
-        if path.is_file():
-            return path
-        for name in ("model.onnx", "model.int8.onnx"):
-            if (path / name).is_file():
-                return path / name
-        raise RuntimeError(f"no model.onnx under {path}")
+        # a file, a folder, the name of an installed model, or - when nothing
+        # is set - the default model under ~/.anonproxy/models
+        from ..models import resolve
+        return resolve(getattr(self.settings, "ner_model", "") or "")
 
     def _load(self) -> None:
         if self._session is not None:
@@ -146,10 +142,13 @@ class NerDetector:
             self._load()
             self._reason = f"using {self._onnx_path}"
             return True
+        except ImportError as e:
+            self._load_failed = True
+            self._reason = f"unavailable ({e}); install the packages: pip install onnxruntime tokenizers numpy"
+            return False
         except Exception as e:
             self._load_failed = True
-            self._reason = (f"unavailable ({e}); pip install 'anonproxy[ner]' and set "
-                            "ANONPROXY_NER_MODEL to an exported model directory")
+            self._reason = f"unavailable ({e})"
             return False
 
     def _predict(self, chunk: str) -> list[tuple[int, int, str, float]]:
@@ -188,5 +187,5 @@ class NerDetector:
 
     def status(self) -> dict:
         ok = self.available()
-        return {"available": ok, "model": getattr(self.settings, "ner_model", ""),
+        return {"available": ok, "model": self._onnx_path or getattr(self.settings, "ner_model", ""),
                 "threshold": getattr(self.settings, "ner_threshold", 0.5), "detail": self._reason}

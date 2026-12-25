@@ -5,6 +5,8 @@
 #   docker compose exec ollama ollama pull qwen3:4b   # one-time model pull
 #   export ANTHROPIC_BASE_URL=http://127.0.0.1:8099
 #
+# Trained model instead of Ollama: see docker-compose.ner.yml.
+#
 services:
   ollama:
     image: ollama/ollama:latest
@@ -24,6 +26,9 @@ services:
       OLLAMA_HOST: "http://ollama:11434"
       OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen3:4b}"
       LLM_ENABLED: "${LLM_ENABLED:-true}"
+      ANONPROXY_DETECTORS: "${ANONPROXY_DETECTORS:-regex,ollama}"
+      # installed model name or a path under /data/models; empty = the default installed model
+      ANONPROXY_NER_MODEL: "${ANONPROXY_NER_MODEL:-}"
       ANONPROXY_API_TOKEN: "${ANONPROXY_API_TOKEN:-}"
     ports:
       - "127.0.0.1:8099:8099"

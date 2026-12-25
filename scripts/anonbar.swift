@@ -2,7 +2,8 @@
 //
 // Thin UI over the proven CLI: start/stop per-profile proxies, switch
 // engagements (isolated vaults), create profiles with a real text-input sheet,
-// copy client env, open /audit, verify coverage, close-out export+archive.
+// copy client env, open /audit, verify coverage, close-out export+archive,
+// pick the detection chain per engagement and install trained models.
 //
 // Build:  scripts/build_anonbar.sh   → build/anonbar
 // Run:    build/anonbar              (or: ln -sf $PWD/build/anonbar /usr/local/bin/anonbar)
@@ -63,7 +64,7 @@ func logTailLines(_ path: String) -> String {
     let t = all.split(separator: "\n").suffix(4)
         .joined(separator: "\n")
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    return t.isEmpty ? "(log empty)" : String(t.prefix(280))
+    return t.isEmpty ? "(log empty)" : String(t.prefix(700))
 }
 
 func alertBox(_ title: String, _ message: String) {
@@ -81,6 +82,7 @@ struct Profile {
     var name: String
     var scopeTerms: [String]
     var detectors: [String]
+    var nerModel: String
     var port: Int
     var ephemeral: Bool
     var notes: String
@@ -99,11 +101,45 @@ func loadProfiles(_ dir: URL) -> [Profile] {
             name: name,
             scopeTerms: o["scope_terms"] as? [String] ?? [],
             detectors: o["detectors"] as? [String] ?? [],
+            nerModel: o["ner_model"] as? String ?? "",
             port: o["port"] as? Int ?? 8099,
             ephemeral: o["ephemeral"] as? Bool ?? false,
             notes: o["notes"] as? String ?? ""))
     }
     return out
+}
+
+/// Detection chains offered in the UI. The first needs a trained model
+/// (Detection → Download trained model); the second needs Ollama running.
+let DETECTION_CHOICES: [(title: String, chain: String)] = [
+    ("Trained model (regex + ner)", "regex,ner"),
+    ("Ollama model (regex + ollama)", "regex,ollama"),
+    ("Both (regex + ner + ollama)", "regex,ner,ollama"),
+    ("Regex only", "regex"),
+]
+
+func usesTrainedModel(_ detectors: [String]) -> Bool {
+    detectors.contains { ["ner", "pentest-ner"].contains($0.lowercased()) }
+}
+
+/// Trained models installed under ~/.anonproxy/models: a folder holding
+/// labels.json, tokenizer.json and a weights file (same rule as
+/// anonproxy/models.py, which does the installing).
+func installedModels(_ dir: URL) -> [String] {
+    let fm = FileManager.default
+    guard let subs = try? fm.contentsOfDirectory(
+        at: dir, includingPropertiesForKeys: nil) else { return [] }
+    var names: [String] = []
+    for d in subs where !d.lastPathComponent.hasPrefix(".") {
+        let has = { (f: String) -> Bool in
+            fm.fileExists(atPath: d.appendingPathComponent(f).path)
+        }
+        if has("labels.json") && has("tokenizer.json")
+            && (has("model.onnx") || has("model.int8.onnx")) {
+            names.append(d.lastPathComponent)
+        }
+    }
+    return names.sorted()
 }
 
 // MARK: - app delegate
@@ -126,6 +162,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var home: URL = resolveHome()
     lazy var profilesDir: URL = anonDir.appendingPathComponent("profiles")
     lazy var logsDir: URL = anonDir.appendingPathComponent("logs")
+    lazy var modelsDir: URL = {
+        if let e = ProcessInfo.processInfo.environment["ANONPROXY_MODELS_DIR"], !e.isEmpty {
+            return URL(fileURLWithPath: (e as NSString).expandingTildeInPath)
+        }
+        return anonDir.appendingPathComponent("models")
+    }()
 
     func looksLikeRepo(_ u: URL) -> Bool {
         FileManager.default.fileExists(
@@ -210,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var proc: Process?
     var childProfile: String?
     var setupInProgress = false
+    var modelDownloadInProgress = false
 
     // Embedded runtime shipped inside the app (Contents/Frameworks/python):
     // zero system-python requirement, zero first-run network. Falls back to a
@@ -231,8 +274,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bundledPy ?? venvPy
     }
 
-    func venvReady() -> Bool {
+    /// Copy of the requirements.txt the venv was last filled from. When the
+    /// project's requirements change (the trained-model backend added
+    /// onnxruntime, tokenizers and numpy) the next Start runs pip again.
+    lazy var venvStamp: String =
+        anonDir.appendingPathComponent("venv/.requirements-installed").path
+
+    func venvExists() -> Bool {
         FileManager.default.isExecutableFile(atPath: venvPy)
+    }
+
+    func requirementsText() -> String? {
+        guard let req = requirementsPath() else { return nil }
+        return try? String(contentsOfFile: req, encoding: .utf8)
+    }
+
+    /// Set once this run has tried to bring the venv up to date, so a failed
+    /// top-up (offline) is not retried on every Start.
+    var venvSettled = false
+
+    func venvReady() -> Bool {
+        guard venvExists() else { return false }
+        if venvSettled { return true }
+        guard let want = requirementsText() else { return true }
+        return (try? String(contentsOfFile: venvStamp, encoding: .utf8)) == want
     }
 
     func requirementsPath() -> String? {
@@ -277,7 +342,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// with instructions instead of pretending.
     func ensureVenv(done: @escaping (Bool, String) -> Void) {
         if venvReady() { done(true, ""); return }
-        guard let base = find310() else {
+        let existing: String? = venvExists() ? venvPy : nil
+        guard let base = existing ?? find310() else {
             done(false, Self.needPythonMsg)
             return
         }
@@ -286,10 +352,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             try? FileManager.default.createDirectory(at: self.anonDir,
                                                      withIntermediateDirectories: true)
-            let mk = sh(["\(base)", "-m", "venv", self.venvPy
-                          .replacingOccurrences(of: "/bin/python", with: "")],
-                        cwd: self.home, timeout: 300)
-            guard mk.0 == 0 else { done(false, mk.1); return }
+            let hadVenv = self.venvExists()
+            if !hadVenv {
+                let mk = sh(["\(base)", "-m", "venv", self.venvPy
+                              .replacingOccurrences(of: "/bin/python", with: "")],
+                            cwd: self.home, timeout: 300)
+                guard mk.0 == 0 else { done(false, mk.1); return }
+            }
             guard self.minorVersion(ofInterpreter: self.venvPy).map({ $0 >= 10 }) ?? false else {
                 done(false, Self.needPythonMsg)
                 return
@@ -300,7 +369,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let pip = sh([self.venvPy, "-m", "pip", "install", "--quiet",
                           "-r", req], cwd: self.home, timeout: 900)
-            done(pip.0 == 0, pip.1)
+            if pip.0 == 0, let text = self.requirementsText() {
+                try? text.write(toFile: self.venvStamp, atomically: true, encoding: .utf8)
+            }
+            // An existing venv that could not be topped up (offline, say) still
+            // starts: the proxy itself refuses a chain whose packages are missing
+            // and says which, instead of this setup step blocking every start.
+            if pip.0 == 0 || hadVenv { self.venvSettled = true }
+            done(pip.0 == 0 || hadVenv, pip.1)
         }
     }
     var selected: String = "" {
@@ -339,22 +415,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ note: Notification) { stopChild(notify: false) }
 
     // ------------------------------------------------------------- plumbing
-    func cliAsync(_ sub: [String], done: @escaping (Int32, String) -> Void) {
+    func cliAsync(_ sub: [String], timeout: TimeInterval = 180,
+                  done: @escaping (Int32, String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let r = self.cliSync(sub)
+            let r = self.cliSync(sub, timeout: timeout)
             done(r.0, r.1)
         }
     }
 
-    func cliSync(_ sub: [String]) -> (Int32, String) {
+    func cliSync(_ sub: [String], timeout: TimeInterval = 180) -> (Int32, String) {
         // PYTHONPATH pins `import anonproxy` to this repo regardless of cwd
-        let py = bundledPy ?? pythonBin
-        let r = sh([py, "-m", "anonproxy"] + sub, cwd: home,
+        // same interpreter as the proxy once the venv exists, so `verify` and
+        // `model` see the packages the trained-model backend needs
+        let py = bundledPy ?? (venvExists() ? venvPy : pythonBin)
+        let r = sh([py, "-m", "anonproxy"] + sub, cwd: home, timeout: timeout,
                    extraEnv: ["PYTHONPATH": home.path])
         if r.0 != 0 {
             return (r.0, r.1 +
-                "\n---\npython: \(pythonBin)\ncwd: \(home.path)")
+                "\n---\npython: \(py)\ncwd: \(home.path)")
         }
         return r
     }
@@ -480,6 +559,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: nil, keyEquivalent: "")
         state.isEnabled = false
         m.addItem(state)
+        let models = installedModels(modelsDir)
+        let current = profile(named: selected)
+        if let pr = current {
+            var line = "detection: " +
+                (pr.detectors.isEmpty ? "regex" : pr.detectors.joined(separator: " → "))
+            if usesTrainedModel(pr.detectors) {
+                if !pr.nerModel.isEmpty {
+                    line += "  (model: \((pr.nerModel as NSString).lastPathComponent))"
+                } else if models.isEmpty {
+                    line += "  ⚠︎ no trained model installed"
+                }
+            }
+            let det = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            det.isEnabled = false
+            m.addItem(det)
+        }
         m.addItem(.separator())
 
         let ss = m.addItem(withTitle: runningChild() ? "Stop" : "Start",
@@ -504,6 +599,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                action: #selector(editProfiles), keyEquivalent: "")
         edIt.target = self
         m.setSubmenu(sub, for: eng)
+
+        let detItem = m.addItem(withTitle: "Detection", action: nil, keyEquivalent: "")
+        let dsub = NSMenu()
+        let chain = (current?.detectors ?? []).joined(separator: ",")
+        for (i, choice) in DETECTION_CHOICES.enumerated() {
+            let it = dsub.addItem(withTitle: choice.title,
+                                  action: #selector(pickDetection(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = i
+            it.state = choice.chain == chain ? .on : .off
+            if current == nil { it.isEnabled = false }
+        }
+        dsub.addItem(.separator())
+        // published model: a release asset of the project (anonproxy model fetch)
+        let dl = dsub.addItem(
+            withTitle: modelDownloadInProgress ? "Downloading trained model…"
+                                               : "Download trained model",
+            action: modelDownloadInProgress ? nil : #selector(downloadModel),
+            keyEquivalent: "")
+        dl.target = self
+        let inst = dsub.addItem(withTitle: "Install trained model from file…",
+                                action: #selector(installModel), keyEquivalent: "")
+        inst.target = self
+        let info = NSMenuItem(
+            title: models.isEmpty ? "no trained model installed"
+                                  : "installed: " + models.joined(separator: ", "),
+            action: nil, keyEquivalent: "")
+        info.isEnabled = false
+        dsub.addItem(info)
+        m.setSubmenu(dsub, for: detItem)
 
         m.addItem(.separator())
         for entry in [
@@ -544,6 +669,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuNeedsUpdate(menu)
     }
 
+    @objc func pickDetection(_ sender: NSMenuItem) {
+        guard !selected.isEmpty, DETECTION_CHOICES.indices.contains(sender.tag) else { return }
+        let choice = DETECTION_CHOICES[sender.tag]
+        let pinned = profile(named: selected)?.nerModel ?? ""
+        if usesTrainedModel(choice.chain.components(separatedBy: ","))
+            && pinned.isEmpty && installedModels(modelsDir).isEmpty {
+            alertBox("No trained model installed",
+                     "Get one first: Detection → Download trained model, or " +
+                     "Install trained model from file… (the zip or folder from a training run).")
+            return
+        }
+        let (rc, out) = cliSync(["profile", "set", selected, "--detectors", choice.chain])
+        if rc != 0 {
+            alertBox("Could not change detection", String(out.suffix(400)))
+            return
+        }
+        if runningChild() {          // restart so the new chain is the one in use
+            let name = selected
+            stopChild(notify: false)
+            startChild(name)
+        }
+        menuNeedsUpdate(menu)
+    }
+
+    @objc func downloadModel() {
+        guard !modelDownloadInProgress else { return }
+        modelDownloadInProgress = true
+        // several hundred MB: allow an hour, and say so before going quiet
+        alertBox("Downloading trained model",
+                 "Fetching the published model from the project's GitHub release. " +
+                 "This is a large download; you'll get a message when it is installed.")
+        cliAsync(["model", "fetch"], timeout: 3600) { [weak self] rc, out in
+            DispatchQueue.main.async {
+                self?.modelDownloadInProgress = false
+                let body = out.components(separatedBy: "\n---\n").first ?? out
+                alertBox(rc == 0 ? "Model installed" : "Could not download the model",
+                         String(body.suffix(500)))
+            }
+        }
+    }
+
+    @objc func installModel() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose the model zip or folder from a training run"
+        panel.prompt = "Install"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        cliAsync(["model", "install", url.path]) { rc, out in
+            let body = out.components(separatedBy: "\n---\n").first ?? out
+            alertBox(rc == 0 ? "Model installed" : "Could not install model",
+                     String(body.suffix(500)))
+        }
+    }
+
     @objc func newEngagement() {
         let a = NSAlert()
         a.messageText = "New engagement"
@@ -560,10 +742,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let eph = NSButton(checkboxWithTitle: "Ephemeral vault (nothing on disk)",
                            target: nil, action: nil)
         eph.state = .off
+        let haveModel = !installedModels(modelsDir).isEmpty
+        let detect = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26),
+                                   pullsDown: false)
+        detect.addItems(withTitles: DETECTION_CHOICES.map { $0.title })
+        detect.selectItem(at: haveModel ? 0 : 1)   // trained model when one is installed
 
         let grid = NSGridView(numberOfColumns: 2, rows: 0)
         grid.addRow(with: [NSTextField(labelWithString: "Name"), name])
         grid.addRow(with: [NSTextField(labelWithString: "Scope terms"), scope])
+        grid.addRow(with: [NSTextField(labelWithString: "Detection"), detect])
         grid.addRow(with: [NSTextField(labelWithString: "Port"), port])
         grid.addRow(with: [NSTextField(labelWithString: "Notes"), notes])
         grid.addRow(with: [NSTextField(labelWithString: ""), eph])
@@ -577,8 +765,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let nm = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !nm.isEmpty else { return }
         let portVal = Int(port.stringValue.trimmingCharacters(in: .whitespaces)) ?? 8099
+        let pick = DETECTION_CHOICES[max(0, min(detect.indexOfSelectedItem,
+                                                DETECTION_CHOICES.count - 1))]
+        if usesTrainedModel(pick.chain.components(separatedBy: ",")) && !haveModel {
+            alertBox("No trained model installed",
+                     "Get one first: Detection → Download trained model (or Install trained " +
+                     "model from file…), or create the engagement with another detection option.")
+            return
+        }
 
-        var argv = ["profile", "new", nm, "--port", String(portVal)]
+        var argv = ["profile", "new", nm, "--port", String(portVal),
+                    "--detectors", pick.chain]
         let sc = scope.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sc.isEmpty { argv += ["--scope", sc] }
         if !notes.stringValue.isEmpty { argv += ["--notes", notes.stringValue] }
@@ -621,11 +818,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func verifyCoverage() {
-        cliAsync(["verify"]) { rc, out in
-            let lines = out.split(separator: "\n").suffix(2)
+        // the selected engagement's chain, model and scope - not the defaults
+        var argv = ["verify"]
+        if !selected.isEmpty { argv += ["--profile", selected] }
+        let name = selected
+        cliAsync(argv) { rc, out in
+            // cliSync appends a "---" debug footer on failure; report what
+            // verify itself said
+            let body = out.components(separatedBy: "\n---\n").first ?? out
+            let lines = body.split(separator: "\n").suffix(2)
                 .map(String.init).joined(separator: " · ")
-            alertBox(rc == 0 ? "Verify PASS ✓" : "Verify FAIL ✗",
-                     String(lines.prefix(280)))
+            let title = rc == 0 ? "Verify PASS ✓"
+                : (rc == 3 ? "Verify could not run" : "Verify FAIL ✗")
+            alertBox(name.isEmpty ? title : "\(title)  (\(name))",
+                     String(lines.prefix(700)))
         }
     }
 
@@ -686,6 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         print("python=\(d.pythonBin)")
         print("profiles=\(d.profiles().map { $0.name }.joined(separator: ","))")
         print("selected=\(d.selected)")
+        print("models=\(installedModels(d.modelsDir).joined(separator: ","))")
     }
 }
 

@@ -65,6 +65,8 @@ def main(argv=None) -> int:
     v.add_argument("--model", default=None, help="Ollama model to verify with")
     v.add_argument("--scope", default=None, help="comma list of scope terms")
     v.add_argument("--scope-file", default=None, dest="scope_file", help="path to a scope file")
+    v.add_argument("--profile", default=None,
+                   help="verify with this profile's detector chain, model and scope (its vault is not touched)")
     v.add_argument("--show-mappings", "--audit", action="store_true", dest="show_mappings",
                    help="print the anonymized output + original→surrogate table")
     a = sub.add_parser("anon", help="anonymize stdin")
@@ -92,10 +94,18 @@ def main(argv=None) -> int:
     pnew.add_argument("--scope-file", default=None, dest="scope_file")
     pnew.add_argument("--detectors", default=None, help="comma chain (default regex,ollama)")
     pnew.add_argument("--model", default=None, help="Ollama model")
+    pnew.add_argument("--ner-model", default=None, dest="ner_model",
+                      help="model for the ner backend: installed name or path (default: the default installed model)")
     pnew.add_argument("--ephemeral", action="store_true",
                       help="in-memory vault for this engagement (nothing on disk)")
     pnew.add_argument("--port", type=int, default=8099)
     pnew.add_argument("--notes", default="")
+    pset = pp.add_parser("set", help="change a profile's detection settings")
+    pset.add_argument("name")
+    pset.add_argument("--detectors", default=None, help="comma chain, e.g. regex,ner")
+    pset.add_argument("--model", default=None, help="Ollama model")
+    pset.add_argument("--ner-model", default=None, dest="ner_model",
+                      help="installed model name or path; '' for the default installed model")
     pp.add_parser("list", help="list profiles")
     pshow = pp.add_parser("show", help="print one profile as JSON")
     pshow.add_argument("name")
@@ -103,6 +113,25 @@ def main(argv=None) -> int:
     ped.add_argument("name")
     prm = pp.add_parser("rm", help="delete a profile (vault/exports untouched)")
     prm.add_argument("name")
+
+    # --- trained models for the ner backend ----------------------------------
+    mod = sub.add_parser("model", help="manage trained models for the ner backend")
+    mp = mod.add_subparsers(dest="mcmd", required=True)
+    mlist = mp.add_parser("list", help="list installed models")
+    mlist.add_argument("--json", action="store_true", dest="as_json")
+    minst = mp.add_parser("install", help="install a model from a zip, folder or https URL and make it the default")
+    minst.add_argument("path")
+    minst.add_argument("--name", default="", help="name to install it under (default: from the zip/folder)")
+    muse = mp.add_parser("use", help="make an installed model the default")
+    muse.add_argument("name")
+    mp.add_parser("dir", help="print the models directory")
+    mfetch = mp.add_parser("fetch", help="download the published model from its GitHub release and install it")
+    mfetch.add_argument("--repo", default="",
+                        help="owner/name (default: $ANONPROXY_MODELS_REPO or the project repository)")
+    mfetch.add_argument("--tag", default="", help="release tag (default: the newest models-* release)")
+    mfetch.add_argument("--asset", default="", help="part of the zip's file name, when the release has several")
+    mfetch.add_argument("--name", default="", help="name to install it under")
+    mfetch.add_argument("--check", action="store_true", help="only show what would be downloaded")
 
     up = sub.add_parser("up", help="start the proxy from a profile (default: most recent)")
     up.add_argument("profile", nargs="?", default=None)
@@ -149,7 +178,64 @@ def main(argv=None) -> int:
                              f"create one: anonproxy profile new {name}")
         return prof
 
+    if args.cmd == "model":
+        from . import models
+        try:
+            if args.mcmd == "fetch":
+                info = models.release_asset(args.repo, args.tag, args.asset)
+                mb = info["size"] / 1e6
+                print(f"{info['name']}  ({mb:.0f} MB)  release {info['tag']} of github.com/{info['repo']}"
+                      + ("" if info["sha256"] else "  [no checksum published for this file]"))
+                if args.check:
+                    return 0
+                step = [0]
+
+                def progress(done, total):           # a terminal gets a moving line; a log or the menu bar does not
+                    if sys.stderr.isatty() and total and done * 20 // total != step[0]:
+                        step[0] = done * 20 // total
+                        print(f"\r  {done / 1e6:.0f} / {total / 1e6:.0f} MB", end="", file=sys.stderr, flush=True)
+                _, paths = models.fetch(args.repo, info["tag"], info["name"], args.name, progress)
+                if sys.stderr.isatty():
+                    print(file=sys.stderr)
+                for path in paths:
+                    print(f"installed {path.name}  ({path})")
+                print(f"default model: {models.installed()[0]['name']}")
+            elif args.mcmd == "install":
+                for path in models.install(args.path, args.name):
+                    print(f"installed {path.name}  ({path})")
+                print(f"default model: {models.installed()[0]['name']}")
+                print("use it:  anonproxy profile set <profile> --detectors regex,ner")
+            elif args.mcmd == "use":
+                models.set_default(args.name)
+                print(f"default model: {args.name}")
+            elif args.mcmd == "dir":
+                print(models.models_dir())
+            else:
+                rows = models.installed()
+                if args.as_json:
+                    print(json.dumps(rows, indent=2))
+                elif not rows:
+                    print(f"no models in {models.models_dir()} - get one: anonproxy model fetch"
+                          "  (or: anonproxy model install <zip or folder>)")
+                for m in ([] if args.as_json else rows):
+                    print(f"{'*' if m['default'] else ' '} {m['name']:<32} {m['file']:<16} {m['path']}")
+        except RuntimeError as e:
+            raise SystemExit(f"model: {e}") from None
+        return 0
+
     if args.cmd == "profile":
+        if args.pcmd == "set":
+            prof = _resolve_profile(args.name)
+            if args.detectors is not None:
+                prof.detectors = [x.strip() for x in args.detectors.split(",") if x.strip()]
+            if args.model is not None:
+                prof.ollama_model = args.model
+            if args.ner_model is not None:
+                prof.ner_model = args.ner_model
+            store.save(prof)
+            print(f"{prof.name}: detectors={','.join(prof.detectors)}"
+                  + (f" ner_model={prof.ner_model}" if prof.ner_model else ""))
+            return 0
         if args.pcmd == "new":
             name = sanitize_name(args.name)
             if store.exists(name):
@@ -164,6 +250,8 @@ def main(argv=None) -> int:
                 prof.detectors = [x.strip() for x in args.detectors.split(",") if x.strip()]
             if args.model:
                 prof.ollama_model = args.model
+            if args.ner_model:
+                prof.ner_model = args.ner_model
             path = store.save(prof)
             print(f"saved {path}")
             print(f"start it:   anonproxy up {name}"
@@ -217,6 +305,8 @@ def main(argv=None) -> int:
         prof.apply(settings)
         if getattr(args, "host", None):
             settings.host = args.host
+        if not _chain_ok(settings):
+            return 3
         if args.daemon:
             child_argv = ["up", prof.name]
             if getattr(args, "host", None):
@@ -267,6 +357,14 @@ def main(argv=None) -> int:
 
     if args.cmd == "verify":
         from . import verify
+        if args.profile:
+            # same chain, model and scope the proxy would run with; verify
+            # builds its own throw-away engine, so the profile's vault is safe
+            _resolve_profile(args.profile).apply(settings)
+            if args.model:
+                settings.ollama_model = args.model
+            if not _chain_ok(settings):
+                return 3
         report = verify.run(settings, use_llm=not args.no_llm)
         verify.print_report(report, show_mappings=args.show_mappings)
         tcp = report["tool_call_probe"]
@@ -293,6 +391,8 @@ def main(argv=None) -> int:
             settings.host = args.host
         if args.port:
             settings.port = args.port
+        if not _chain_ok(settings):
+            return 3
         _print_banner(settings)
         _serve(settings)
         return 0
@@ -328,6 +428,28 @@ def main(argv=None) -> int:
     finally:
         engine.vault.close()
     return 0
+
+
+def _chain_ok(settings) -> bool:
+    """Refuse to start with less detection than was asked for.
+
+    A backend that cannot load (missing package, no model) used to be skipped
+    with a log line, leaving the proxy on regex alone. The reasons are printed
+    last so they are what a log tail (and the menu bar's alert) shows.
+    """
+    from .detectors import chain_problems
+    problems = chain_problems(settings)
+    if not problems:
+        return True
+    if os.environ.get("ANONPROXY_ALLOW_DEGRADED", "").strip().lower() in ("1", "true", "yes", "on"):
+        for line in problems:
+            print(f"WARNING: running without {line}", file=sys.stderr)
+        return True
+    print(f"Not started: detection {','.join(settings.detectors)} cannot run as configured "
+          "(ANONPROXY_ALLOW_DEGRADED=1 starts anyway with whatever loads):", file=sys.stderr)
+    for line in problems:
+        print(f"  {line}", file=sys.stderr)
+    return False
 
 
 def _print_banner(settings) -> None:

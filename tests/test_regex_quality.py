@@ -85,9 +85,8 @@ def test_js_object_literal_labels_are_not_usernames():
 
 
 def test_real_domain_accounts_still_caught():
-    users = [v for t, v in _hits("server CORP\\jsmith logged in")
-             if t == "USERNAME"]
-    assert "CORP\\jsmith" in users
+    # the domain and the account are separate values (see _domain_account)
+    assert _detect("server CORP\\jsmith logged in") == {"CORP": "HOSTNAME", "jsmith": "USERNAME"}
 
 
 def test_labeled_credentials_still_caught():
@@ -176,8 +175,11 @@ def test_real_hosts_starting_with_an_escape_letter_are_kept_whole():
 
 def test_windows_paths_are_left_alone():
     e = _engine()
-    for text in ["C:\\Users\\natalie\\notes.txt", "type C:\\temp\\run.log", "D:\\tools\\nmap\\nmap.exe -sV"]:
+    for text in ["C:\\Data\\natalie\\notes.txt", "type C:\\temp\\run.log", "D:\\tools\\nmap\\nmap.exe -sV"]:
         assert e.anonymize(text) == text
+    # a profile folder is an account name: replaced, the rest of the path stays
+    anon = e.anonymize("C:\\Users\\natalie\\notes.txt")
+    assert anon.startswith("C:\\Users\\") and anon.endswith("\\notes.txt") and "natalie" not in anon
 
 
 # -- floor false positives found by the eval harness ---------------------------
@@ -206,7 +208,7 @@ def test_reference_site_urls_are_not_client_data():
 def test_domain_account_placeholders_and_builtins_survive():
     assert _detect("[*] Dumping Domain Credentials (domain\\uid:rid:lmhash:nthash)") == {}
     assert _detect("running as NT AUTHORITY\\SYSTEM, member of BUILTIN\\Administrators") == {}
-    assert _detect("ACME\\jsmith logged on") == {"ACME\\jsmith": "USERNAME"}
+    assert _detect("ACME\\jsmith logged on") == {"ACME": "HOSTNAME", "jsmith": "USERNAME"}
 
 
 def test_wellknown_group_keeps_its_name_but_loses_the_domain():
@@ -250,7 +252,8 @@ def test_password_prompt_does_not_swallow_the_next_line():
 
 
 def test_sid_parts_and_filetimes_are_not_payment_cards():
-    assert _detect("ACME\\jnovak S-1-5-21-8722334415-8626301068-3648791234-1105") == {"ACME\\jnovak": "USERNAME"}
+    assert _detect("ACME\\jnovak S-1-5-21-8722334415-8626301068-3648791234-1105") == {
+        "ACME": "HOSTNAME", "jnovak": "USERNAME"}
     assert _detect("lastLogon: 134112345678901237") == {}
     for card in ("4111111111111111", "4111 1111 1111 1111", "5500-0000-0000-0004", "3782 822463 10005"):
         assert _detect(f"card {card} ok") == {card: "PAYMENT_CARD"}, card
@@ -271,3 +274,132 @@ def test_builtin_accounts_are_not_usernames_but_are_still_passwords():
     assert _detect("sudo: USER=root ; user=Administrator login=anonymous") == {}
     assert _detect("user=jnovak") == {"jnovak": "USERNAME"}
     assert _detect("password=administrator") == {"administrator": "CREDENTIAL"}
+
+
+def test_ad_certificate_authority_names_give_up_domain_and_server():
+    out = ("    CA Name      : ORAROS-ORAROS-DC4-CA\n    DNS Name     : dc4.oraros.lan\n"
+           "    Certificate Subject : CN=ORAROS-ORAROS-DC4-CA, DC=oraros, DC=lan\n")
+    found = _detect(out)
+    assert found.get("ORAROS-ORAROS-DC4") == "HOSTNAME"
+    assert _detect("certipy req -u x -ca CORP-DC01-CA -template User").get("CORP-DC01") == "HOSTNAME"
+    assert _detect("issuer=DC = local, DC = corp, CN = corp-SRV-PKI-04-CA").get("corp-SRV-PKI-04") == "HOSTNAME"
+    assert _detect("the CA is ACME-CA01-CA, ask IT").get("ACME-CA01") == "HOSTNAME"      # bare
+    assert _detect("CA Name : ACMECA-CA").get("ACMECA") == "HOSTNAME"                       # single part, in context
+
+
+def test_generic_ca_role_names_and_lowercase_suffixes_are_left_alone():
+    for text in ("chain: Issuing-Root-CA -> Enterprise-Sub-CA", "region us-west-ca is down", "CN=Root-CA",
+                 "CA Name : Enterprise-Root-CA"):
+        assert _detect(text) == {}, text
+
+
+def test_values_glued_to_a_one_letter_option_are_replaced():
+    from anonproxy.detectors import Match
+    from anonproxy.evalkit import harness
+
+    class Stub:
+        name, floor, calibrated = "stub", False, False
+
+        def available(self):
+            return True
+
+        def detect(self, text):
+            return [Match(text=v, entity_type=t, source="stub") for v, t in
+                    (("Leto2025!", "CREDENTIAL"), ("svc_backup", "USERNAME"), ("db-prod-3", "HOSTNAME")) if v in text]
+
+        def status(self):
+            return {"available": True}
+
+    e = harness.build_engine("regex")
+    e.detectors.append(Stub())
+    text = "mysql -usvc_backup -pLeto2025! -hdb-prod-3 && sshpass -p 'Leto2025!' ssh x"
+    anon = e.anonymize(text)
+    assert not any(v in anon for v in ("svc_backup", "Leto2025!", "db-prod-3")), anon
+    assert anon.startswith("mysql -u") and " -p" in anon and " -h" in anon      # the flags survive
+    assert e.deanonymize(anon) == text
+    # a value is not carved out of a longer option or word
+    e2 = harness.build_engine("regex")
+    e2.detectors.append(Stub())
+    assert e2.anonymize("run --usvc_backup and x-pLeto2025!x") == "run --usvc_backup and x-pLeto2025!x"
+
+
+def test_backslash_paths_are_not_domain_accounts():
+    for text in (r"copy scripts\run.ps1 C:\Windows\System32\drivers",
+                 r"reg save HKLM\SAM sam.hiv; HKCU\Software\Microsoft",
+                 r"Program Files\Common Files", r"IIS APPPOOL\DefaultAppPool and NT SERVICE\MSSQLSERVER",
+                 r"C:\Users\Public\x C:\Users\Administrator\y C:\Users\Default\z", r"my-dir\sub-dir\file",
+                 "GET /users/profile HTTP/1.1", "GET /Users/Login?next=/home/dashboard HTTP/1.1"):
+        assert _detect(text) == {}, text
+    assert _detect(r"ACME\jsmith logged on, also ACME\first.last") == {
+        "ACME": "HOSTNAME", "jsmith": "USERNAME", "first.last": "USERNAME"}
+
+
+def test_windows_profile_folder_gives_the_account_name():
+    assert _detect(r"C:\Users\istvan_dvorak\Desktop\notes.txt") == {"istvan_dvorak": "USERNAME"}
+    assert _detect(r"profile at C:\Users\jan.novak.") == {"jan.novak": "USERNAME"}
+    assert _detect(r"D:\Shares\Users\jnovak and c:/Users/mkovac/x") == {"jnovak": "USERNAME", "mkovac": "USERNAME"}
+    assert _detect(r"C:\Documents and Settings\tnovak\NTUSER.DAT") == {"tnovak": "USERNAME"}
+    assert _detect(r'{"path":"C:\\Users\\jnovak\\AppData"}') == {"jnovak": "USERNAME"}
+
+
+def test_unc_path_gives_the_server_and_keeps_the_share():
+    assert _detect(r"dir \\DC-PROD-12\NETLOGON") == {"DC-PROD-12": "HOSTNAME"}
+    assert _detect(r"\\nas01\share\backup.zip") == {"nas01": "HOSTNAME"}
+    assert _detect(r'{"unc":"\\\\fs01\\share"}') == {"fs01": "HOSTNAME"}
+    assert _detect(r"net use \\10.0.0.5\C$") == {"10.0.0.5": "IP_ADDRESS"}
+    assert _detect(r"\\fs01.corp.local\dfs") == {"fs01.corp.local": "DOMAIN"}
+    assert _detect(r"\\.\pipe\spoolss and \\?\C:\x and \\localhost\c$") == {}
+
+
+def test_json_escaped_domain_account():
+    assert _detect(r'{"who":"ACME\\jsmith","by":"ACME\\tnovak"}') == {
+        "ACME": "HOSTNAME", "jsmith": "USERNAME", "tnovak": "USERNAME"}
+    assert _detect(r'"group":"ACME\\Domain Admins"') == {"ACME": "HOSTNAME"}
+    assert _detect(r'"path":"C:\\Windows\\System32\\cmd.exe","rel":"scripts\\run.ps1"') == {}
+
+
+def test_unc_and_profile_round_trip():
+    from anonproxy.evalkit import harness
+    e = harness.build_engine("regex")
+    text = r"copy \\nas01\share\x.zip C:\Users\rnovak\Desktop && runas /user:ACME\jsmith cmd"
+    anon = e.anonymize(text)
+    assert not any(v in anon for v in ("nas01", "rnovak", "jsmith", "ACME")), anon
+    assert r"\share\x.zip C:\Users" in anon and r"\Desktop" in anon
+    assert e.deanonymize(anon) == text
+
+
+def test_domain_and_account_get_separate_consistent_surrogates():
+    from anonproxy.evalkit import harness
+    e = harness.build_engine("regex")
+    text = r'ACME\jsmith logged on; session of jsmith on WS-0142; {"who":"ACME\\jsmith"}; ACME\Domain Admins'
+    anon = e.anonymize(text)
+    user, host = e.vault.surrogate_for("jsmith"), e.vault.surrogate_for("ACME")
+    assert anon.count(user) == 3 and anon.count(host) == 3            # one account, one domain, every spelling
+    assert f"{host}\\{user} logged on" in anon and f'"{host}\\\\{user}"' in anon   # the DOMAIN\account shape survives
+    assert "jsmith" not in anon and "ACME" not in anon and "Domain Admins" in anon
+    assert e.deanonymize(anon) == text
+
+
+def test_pairs_that_stay_whole_or_keep_a_builtin_account():
+    # a word of its own is too common to replace everywhere: one value for the pair
+    for pair in (r"ACME\backup", r"ACME\scanner", r"ACME\sa", r"AD\jsmith", r"ACME\john"):
+        assert _detect(f"logon {pair} ok") == {pair: "USERNAME"}, pair
+    assert _detect(r"ACME\root and ACME\SYSTEM") == {"ACME": "HOSTNAME"}        # everyone has these accounts
+    assert _detect(r"corp.local\mkovac") == {"corp.local": "DOMAIN", "mkovac": "USERNAME"}
+    assert _detect(r"WS-0142\localadm1") == {"WS-0142": "HOSTNAME", "localadm1": "USERNAME"}
+    assert _detect(r"DOMAIN\user and domain\username") == {}
+
+
+def test_path_components_after_an_escape_letter_are_not_accounts():
+    from anonproxy.evalkit import harness
+    e = harness.build_engine("regex")
+    for text, gone in ((r"C:\Users\rnovak\Desktop\notes.txt", "rnovak"), (r"C:\Data\reports\new\tools", None),
+                       (r'{"p":"C:\\Users\\rnovak\\Desktop","q":"D:\\tools\\nmap\\nmap.exe"}', "rnovak")):
+        found = e.detect(text)
+        assert set(found) == ({gone} if gone else set()), (text, found)
+    share = r"\\DC03\Clients\Acme Motors\Icarus\notes.txt"       # "\notes" must not turn Motors\Icarus into an account
+    assert e.detect(share) == {"DC03": "HOSTNAME"}
+    # a doubled pair after a real serialized line break is still an account
+    nested = r'{"out":"owner\nACME\\jsmith  rwx"}'
+    assert e.detect(nested) == {"ACME": "HOSTNAME", "jsmith": "USERNAME"}
+    assert e.deanonymize(e.anonymize(nested)) == nested

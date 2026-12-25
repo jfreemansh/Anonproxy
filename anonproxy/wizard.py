@@ -1,10 +1,12 @@
 """
 Interactive local setup wizard.
 
-Walks through engagement name, local Ollama detection (detect / pull a model),
-listen port and optional API token, writes a ``.env`` you can reuse, and offers
-to launch the proxy.  Everything stays on this machine — there is no remote or
-VPS path.
+Walks through engagement name, contextual detection (the trained pentest model
+first - found on disk or downloaded from the project's GitHub release - then
+optionally GLiNER2 and a local Ollama model), listen port and optional API
+token, writes a ``.env`` you can reuse, and offers to launch the proxy.
+Everything stays on this machine — there is no remote or VPS path; the only
+thing fetched is the model file, and nothing is sent to get it.
 """
 from __future__ import annotations
 
@@ -82,6 +84,78 @@ def _pip_install(extra: str) -> bool:
         return False
 
 
+NER_PACKAGES = ("onnxruntime", "tokenizers", "numpy")
+
+
+def _ner_packages_missing() -> list[str]:
+    import importlib.util
+    return [p for p in NER_PACKAGES if importlib.util.find_spec(p) is None]
+
+
+def _pip_install_packages(packages: list[str]) -> bool:
+    """Best-effort install of plain packages; never fatal."""
+    import subprocess
+    print(f"  Installing {' '.join(packages)}…")
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", *packages], check=True)
+        return True
+    except Exception as e:
+        print(f"  install failed: {e}\n  run manually:  pip install {' '.join(packages)}")
+        return False
+
+
+def _setup_trained_model() -> bool:
+    """Offer the trained pentest model; True when the ``ner`` backend is ready.
+
+    Only says yes once the packages and a model are really there: the proxy
+    refuses to start on a chain whose model cannot load, so a half-done setup
+    must not leave ``ner`` in the chain.
+    """
+    from . import models
+    have = models.installed()
+    print("Recommended: the trained pentest model - hostnames, company names, people,")
+    print("account names and unlabelled passwords, tuned on pentest tool output. It runs")
+    print("inside Anonproxy (no Ollama, no GPU).")
+    if have:
+        print(f"  Found installed model: {have[0]['name']}")
+        if not _yesno("Use the trained pentest model (recommended)?", True):
+            return False
+    else:
+        try:
+            info = models.release_asset()
+        except Exception as e:      # offline, no release yet, rate limit
+            print(f"  Not available right now: {e}")
+            print("  Skipping it. Get it later with:  python -m anonproxy model fetch")
+            return False
+        size = f"about {info['size'] / 1e6:.0f} MB" if info["size"] else "a few hundred MB"
+        print(f"  One-time download, {size}, from github.com/{info['repo']} (release {info['tag']}).")
+        print("  Nothing of yours is sent; the file is checked against GitHub's SHA-256.")
+        if not _yesno("Download and use the trained pentest model (recommended)?", True):
+            return False
+    missing = _ner_packages_missing()
+    if missing:
+        if not (_yesno(f"  It needs {', '.join(missing)} - install now?", True)
+                and _pip_install_packages(missing)):
+            print("  Skipping the trained model (packages missing).")
+            return False
+    if not have:
+        step = [-1]
+
+        def progress(done: int, total: int) -> None:
+            if total and done * 50 // total != step[0]:
+                step[0] = done * 50 // total
+                sys.stdout.write(f"\r  {done / 1e6:.0f} / {total / 1e6:.0f} MB")
+                sys.stdout.flush()
+        try:
+            _, paths = models.fetch(progress=progress)
+        except Exception as e:
+            print(f"\n  download failed: {e}")
+            print("  Skipping it. Get it later with:  python -m anonproxy model fetch")
+            return False
+        print(f"\r  installed {paths[-1].name}" + " " * 30)
+    return True
+
+
 def _ollama_tags(host: str) -> list[str] | None:
     if httpx is None:
         return None
@@ -137,12 +211,21 @@ def run() -> int:
     # detector chain: regex floor is always first.
     detectors = ["regex"]
 
-    # Recommended contextual backend: GLiNER2-PII (best recall, CPU-friendly).
+    # Recommended contextual backend: the model trained for this job. GLiNER2
+    # and Ollama stay on offer; they become the recommendation again when the
+    # trained model is declined or cannot be set up.
     print("\nContextual detection catches what patterns can't — bare hostnames,")
     print("names, and unlabelled credentials in prose.")
-    print("Recommended: GLiNER2-PII (top of the SPY PII benchmark, runs on CPU,")
-    print("no Ollama needed).")
-    if _yesno("Enable GLiNER2-PII (recommended)?", True):
+    trained = _setup_trained_model()
+    if trained:
+        detectors.append("ner")
+        print("\nGLiNER2-PII adds general personal data the trained model is not built for")
+        print("(phone numbers, postal addresses, ID numbers). Optional, and a larger install.")
+        gliner_prompt = "Also enable GLiNER2-PII?"
+    else:
+        print("\nGLiNER2-PII: top of the SPY PII benchmark, runs on CPU, no Ollama needed.")
+        gliner_prompt = "Enable GLiNER2-PII (recommended)?"
+    if _yesno(gliner_prompt, not trained):
         detectors.append("gliner2")
         if _gliner2_installed():
             print("  GLiNER2 already installed.")
@@ -150,16 +233,20 @@ def run() -> int:
             _pip_install("gliner2")
 
     # Optional: also use a local Ollama model (good for prose / org-project names).
-    # If Ollama is already running, recommend stacking it (best of both); otherwise
-    # don't push it — gliner2 alone is a strong default.
+    # With the trained model in the chain it covers the same ground more slowly,
+    # so it is offered but not the default. Without it, a running Ollama is
+    # worth stacking (best of both); otherwise don't push it.
     running_tags = _ollama_tags(ollama_host)
     ollama_running = running_tags is not None
-    if ollama_running:
+    if trained:
+        prompt = ("\nAlso stack a local Ollama model? (optional: a second opinion on prose, "
+                  "slower per request" + ("" if ollama_running else "; Ollama not detected") + ")")
+    elif ollama_running:
         prompt = ("\nOllama is running — also stack it for extra recall on prose / "
                   "org-project names? (recommended: regex,gliner2,ollama)")
     else:
         prompt = "\nAlso use a local Ollama model? (optional; Ollama not detected)"
-    if _yesno(prompt, ollama_running):
+    if _yesno(prompt, ollama_running and not trained):
         llm_enabled = True
         detectors.append("ollama")
         ollama_host = _ask("Ollama host", ollama_host)

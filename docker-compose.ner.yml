@@ -1,0 +1,20 @@
+# Add-on: run the proxy on the trained model (the `ner` detector backend).
+#
+# Install a model on the host once - it lands in ~/.anonproxy/models, which is
+# mounted read-only into the container:
+#
+#   anonproxy model install <zip or folder from a training run>
+#
+# then start with both files (--build picks up the extra Python packages):
+#
+#   ENGAGEMENT_ID=acme-2026 docker compose -f docker-compose.yml -f docker-compose.ner.yml up -d --build
+#
+# ANONPROXY_DETECTORS=regex,ner,ollama runs both; ANONPROXY_NER_MODEL picks a
+# model other than the default one. If the chain names a detector that cannot
+# load, the proxy refuses to start - `docker compose logs proxy` says why.
+services:
+  proxy:
+    environment:
+      ANONPROXY_DETECTORS: "${ANONPROXY_DETECTORS:-regex,ner}"
+    volumes:
+      - "${HOME}/.anonproxy/models:/data/models:ro"
