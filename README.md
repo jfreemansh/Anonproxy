@@ -190,14 +190,14 @@ secrets. Either:
 which runs in-process with nothing else to install, or install
 [Ollama](https://ollama.com), pull a model (`ollama pull qwen3:4b`) and pick
 *Ollama model* in the same menu. Without either, everything still works on the
-regex floor only. The Detection menu needs a release newer than v0.3.0.
+regex floor only. The Detection menu requires `v0.4.1+`.
 
 *5 · Optional* — want the terminal CLI too (`anonproxy …`, `scripts/anon`
 profiles)? That's what options **B**/**C** below are for; completely separate
 from the app, sharing the same engagements.
 
 Building the app yourself instead of downloading?
-[Fast workflow](#fast-workflow-profiles-scripts_anon-macos-menubar).
+[Fast workflow](#fast-workflow-profiles-scriptsanon-macos-menubar).
 
 **B. Guided wizard**
 
@@ -236,13 +236,17 @@ ENGAGEMENT_ID=acme-2026 docker compose up -d
 docker compose exec ollama ollama pull qwen3:4b     # one-time
 ```
 
-To run the container on the trained model instead, install a model on the host
-(`anonproxy model install <zip or folder>`) and add the override file, which
+To run the container on the trained model instead (no Ollama container pulled or
+started), fetch or install a model on the host once (`anonproxy model fetch` or
+`anonproxy model install <zip or folder>`) and add the override file, which
 mounts `~/.anonproxy/models` read-only and sets the chain to `regex,ner`:
 
 ```bash
 ENGAGEMENT_ID=acme-2026 docker compose -f docker-compose.yml -f docker-compose.ner.yml up -d --build
 ```
+
+To stack both `ner` and Ollama in Docker, pass `--profile ollama` and
+`ANONPROXY_NER_DETECTORS=regex,ner,ollama`.
 
 Then point your client at it:
 
@@ -273,9 +277,11 @@ scripts/anon stop                      # reap the daemon
 scripts/anon close acme-web            # export JSON+CSV evidence + wipe vault
 ```
 
-`profile list|show|edit|rm` round it out (profiles live in
+`profile set|list|show|edit|rm` round it out (profiles live in
 `~/.anonproxy/profiles/`; `ANONPROXY_PROFILE_DIR` overrides). `up <profile>`
-without `--daemon` behaves like `serve` with the profile applied.
+without `--daemon` behaves like `serve` with the profile applied; `vault-prune`
+cleans individual artifacts out of an engagement vault (`--type`, `--contains`,
+`--yes`).
 
 To run a profile on the trained model instead of Ollama, install the model once
 and switch the profile's chain:
@@ -294,7 +300,7 @@ takes the newest release of this repository whose tag starts with `models-`
 (`--tag`, `--asset`, `--repo` or `ANONPROXY_MODELS_REPO` pick another) and
 installs it only if it matches the SHA-256 GitHub records for the file.
 Maintainers publish one with
-`gh release create models-v1 <model zip> --title "pentest-ner models"`. `up`, `serve`
+`gh release create models-v2 <model zip> --title "pentest-ner models"`. `up`, `serve`
 and `verify --profile` refuse to start when a detector in the chain cannot
 load (no model, missing package) rather than running on regex alone.
 
@@ -307,7 +313,7 @@ client env, open `/audit`, run `verify` on the selected engagement's chain, and
 one-click **Export & archive vault…** close-out. Prebuilt `Anonbar-macos-arm64.zip`
 and `Anonbar-macos-intel.zip` (Python runtime and dependencies *embedded* — the
 machine needs nothing installed) live on the
-[Releases](../../releases) page; see [Quick start A](#a-macos-app-recommended).
+[Releases](../../releases) page; see [Quick start](#quick-start-all-local) (**A**).
 
 Build it yourself instead:
 
@@ -443,7 +449,7 @@ a session.
 1. **One engagement id per client** (`--engagement acme-2026`). This isolates the
    vault so surrogates never cross between clients.
 2. Run the proxy locally on your testing machine. Everything — proxy, vault, and
-   the Ollama detector — stays on the host.
+   the local detector (`ner` or Ollama) — stays on the host.
 3. Work normally — every request is anonymized, every reply restored. Watch
    coverage live at `/audit`.
 4. At session close, `python -m anonproxy export --engagement acme-2026` (or the
@@ -458,16 +464,20 @@ a session.
 | Variable | Default | Description |
 |---|---|---|
 | `ENGAGEMENT_ID` | `default` | **Change per client.** Isolates the vault. |
+| `ANONPROXY_VAULT_DIR` | `~/.anonproxy/vaults` | Directory holding per-engagement SQLite vaults. |
 | `ANONPROXY_SCOPE` | *(empty)* | Comma list of client domains/hostnames/orgs always anonymized. |
 | `ANONPROXY_SCOPE_FILE` | *(empty)* | File of scope terms (one per line, optional `value=TYPE`). |
 | `ANONPROXY_CONTEXTUAL_MIN_LEN` | `4` | Contextual single-token findings shorter than this are dropped as noise (`db`, `sql`). Scope terms and regex matches bypass it. |
+| `ANONPROXY_CONTEXTUAL_TRUST` | `0.9` | Confidence floor at which a calibrated backend (`ner`) may keep 3-character findings (`Jan`, `Eva`, `FS1`) even when `ANONPROXY_CONTEXTUAL_MIN_LEN` is higher. |
 | `ANONPROXY_DERIVE_USERNAMES` | `1` | Once a person's name is known, also replace the account names built from it (`first.last`, `first_last`, `flast`, `lastf`, `firstl`; diacritics folded, any case, trailing digits, `adm_` style tags). Set `0` to turn off. |
 | `ANONPROXY_DETECTORS` | `regex,ollama` | Backend chain (see [Detection backends](#detection-backends)). |
 | `LLM_ENABLED` | `true` | `false` = drop the Ollama backend. |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama endpoint. |
 | `OLLAMA_MODEL` | `qwen3:4b` | Local detection model. Any Ollama model works (`--model`). |
 | `GLINER_MODEL` | `urchade/gliner_multi_pii-v1` | GLiNER model (if enabled). |
+| `GLINER2_MODEL` | `fastino/gliner2-privacy-filter-PII-multi` | GLiNER2 model (if enabled). |
 | `PIIRANHA_MODEL` | `iiiorg/piiranha-v1-detect-personal-information` | Piiranha model (if enabled). |
+| `OPENAI_PII_MODEL` | `openai/privacy-filter` | OpenAI Privacy Filter model (if enabled). |
 | `ANONYMIZER_SLM_MODEL` | `anonymizer-slm` | Ollama name of the imported Anonymizer SLM. |
 | `ANONPROXY_NER_MODEL` | *(unset)* | Model for the `ner` backend: the name of an installed model, a model folder, or a specific `.onnx` file. Unset = the default model installed with `anonproxy model install`. A profile's `ner_model` overrides it. |
 | `ANONPROXY_MODELS_DIR` | `~/.anonproxy/models` | Where `anonproxy model install` keeps trained models. |
@@ -483,6 +493,7 @@ a session.
 | `PORT` / `HOST` | `8099` / `127.0.0.1` | Proxy listen address. |
 | `ANTHROPIC_UPSTREAM` | `https://api.anthropic.com` | Anthropic upstream. |
 | `OPENAI_UPSTREAM` | `https://api.openai.com` | Any OpenAI-compatible endpoint — OpenRouter, Groq, Together, etc. Paste the provider's documented `base_url` as-is, with or without a trailing `/v1`; both work (`https://openrouter.ai/api/v1` and `https://openrouter.ai/api` are equivalent here). |
+| `GOOGLE_UPSTREAM` | `https://generativelanguage.googleapis.com` | Google Gemini REST API upstream. |
 | `ANONPROXY_API_TOKEN` | *(empty)* | Require `X-Anonproxy-Token` on the engine API. **Empty means the engine API and `/audit` are unauthenticated** — fine on an isolated laptop bound to `127.0.0.1`, but set this if the proxy is ever reachable by anything else (a shared box, a tunneled VPS). |
 | `ANONPROXY_STRICT` | `false` | Fail closed (502) instead of forwarding a request unredacted when its body can't be parsed as JSON. Off by default so odd/legacy clients keep working. |
 
@@ -509,8 +520,9 @@ your colleague wants:
 | `anonymizer-slm` | purpose-built PII detect+replace (Eternis Qwen3 fine-tune) | import GGUF via `models/anonymizer-slm.Modelfile` |
 | `ner` | hostname / org / person / username / unlabelled credential, from a small encoder you fine-tune on the synthetic pentest corpus (see `training/`); one forward pass per chunk, deterministic, no daemon | `anonproxy model fetch` downloads the published model (or train your own, see `training/`). Packages: in `requirements.txt`; with pip, `pip install "anonproxy[ner]"` (ONNX Runtime, no torch) |
 
-All four transformer backends (`gliner`, `gliner2`, `piiranha`, `openai-privacy-filter`)
-chunk large inputs internally — a transformer has a fixed context window, and
+All five transformer backends (`ner`, `gliner`, `gliner2`, `piiranha`, `openai-privacy-filter`)
+chunk large inputs internally (and `ner` recursively splits token-dense chunks
+that still exceed its window) — a transformer has a fixed context window, and
 handing one a whole multi-hundred-KB HTTP response either truncates coverage
 silently or exhausts memory. Chunking bounds memory while still scanning the
 full input.
@@ -535,7 +547,10 @@ full input.
 # default, out of the box
 ANONPROXY_DETECTORS=regex,ollama python -m anonproxy serve
 
-# recommended: fast general-PII coverage (gliner2) + hostnames/orgs/names (ollama)
+# in-process trained pentest model (no Ollama daemon; run `anonproxy model fetch` once)
+ANONPROXY_DETECTORS=regex,ner python -m anonproxy serve
+
+# recommended with Ollama: fast general-PII coverage (gliner2) + hostnames/orgs/names (ollama)
 ANONPROXY_DETECTORS=regex,gliner2,ollama python -m anonproxy serve
 
 # no external service at all — zero-shot gliner covers hostname/org itself
@@ -580,14 +595,15 @@ Two ways to cover bare names:
    tokens only (so `acme` won't touch `acmespeak`), and get the usual consistent,
    reversible surrogates.
 
-2. **A contextual backend** (`ollama` or `gliner` — not `gliner2`, which doesn't
-   request hostname/org labels) infers hostnames/org names it wasn't told about
-   — good for catching scope you forgot to list.
+2. **A contextual backend** (`ner`, `ollama`, or `gliner` — not `gliner2`, which
+   doesn't request hostname/org labels) infers hostnames/org names it wasn't
+   told about — good for catching scope you forgot to list.
 
 > **Very short bare names** (`db`, `sql`, `dc1`): a contextual single token
-> under 4 characters is dropped as probable noise, not a hostname. Put short
-> names on the scope list (deterministic, always caught), or lower
-> `ANONPROXY_CONTEXTUAL_MIN_LEN`.
+> under 4 characters is dropped as probable noise, except that the calibrated
+> `ner` backend keeps 3-character hits (`Jan`, `Eva`, `FS1`) at or above
+> `ANONPROXY_CONTEXTUAL_TRUST` (`0.9`). Put short names on the scope list
+> (deterministic, always caught), or lower `ANONPROXY_CONTEXTUAL_MIN_LEN`.
 
 Use both: seed what you know, let the model catch the rest.
 
@@ -778,9 +794,10 @@ security issues go to [SECURITY.md](SECURITY.md).
 CI runs Python linting (`ruff`), the full `pytest` suite, and a Gradle build of
 the Burp extension JAR on every push and pull request. Pushing a tag (`vX.Y.Z`)
 triggers two GitHub Actions workflows: `Anonbar-macos-arm64.zip` +
-`Anonbar-macos-intel.zip` (self-contained apps with the Python runtime
-embedded) are attached to the release, and matching sdist + wheel are published
-to [PyPI](https://pypi.org/project/anonproxy/) via trusted publishing.
+`Anonbar-macos-intel.zip` (self-contained apps with the Python runtime embedded)
+plus `anonproxy-burp.jar` are attached to the release, and matching sdist +
+wheel are published to [PyPI](https://pypi.org/project/anonproxy/) via trusted
+publishing.
 
 ## License
 
