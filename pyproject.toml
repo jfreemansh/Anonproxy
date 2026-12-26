@@ -42,6 +42,13 @@ select = ["E", "F", "W", "I", "B"]
 # corpus templates are long literal lines by nature
 "anonproxy/evalkit/synth.py" = ["E501"]
 
+[project.urls]
+Homepage = "https://github.com/jfreemansh/Anonproxy"
+Repository = "https://github.com/jfreemansh/Anonproxy"
+Documentation = "https://github.com/jfreemansh/Anonproxy/tree/main/docs"
+Releases = "https://github.com/jfreemansh/Anonproxy/releases"
+Issues = "https://github.com/jfreemansh/Anonproxy/issues"
+
 [project.scripts]
 anonproxy = "anonproxy.cli:main"
 

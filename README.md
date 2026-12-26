@@ -1,7 +1,7 @@
 # Anonproxy
 
 [![CI](https://github.com/jfreemansh/Anonproxy/actions/workflows/ci.yml/badge.svg)](https://github.com/jfreemansh/Anonproxy/actions/workflows/ci.yml)
-[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/jfreemansh/Anonproxy/blob/main/LICENSE)
 
 **A reversible anonymization layer for sending pentest data to LLMs — built to be
 more reliable than match/replace.**
@@ -15,7 +15,7 @@ reply. The cloud AI never sees real client data; you never see the fakes.
 Inspired by [`DontFeedTheAI`](https://github.com/zeroc00I/DontFeedTheAI) and
 focused on the part that routinely broke: **the round trip**.
 
-> **New here? Read [QUICKSTART.md](QUICKSTART.md) first** — three steps, no jargon.
+> **New here? Read [QUICKSTART.md](https://github.com/jfreemansh/Anonproxy/blob/main/QUICKSTART.md) first** — three steps, no jargon.
 
 ---
 
@@ -36,7 +36,7 @@ One engine, three front ends:
 
 - **Library** — `from anonproxy import Engine`
 - **Proxy** — `python -m anonproxy serve` (Anthropic, OpenAI + Responses API, Gemini; listens on `127.0.0.1:8099`, off Burp's `8080`)
-- **Burp extension** — [`burp/`](burp/README.md) shares the same vault and tolerant restorer
+- **Burp extension** — [`burp/`](https://github.com/jfreemansh/Anonproxy/blob/main/burp/README.md) shares the same vault and tolerant restorer
 
 ---
 
@@ -113,15 +113,15 @@ claude
 
 | Guide | What's inside |
 |---|---|
-| [QUICKSTART.md](QUICKSTART.md) | 3-step no-jargon setup for the terminal CLI |
-| [docs/detection.md](docs/detection.md) | All 8 detection backends, example chains, scope seed, derived usernames, techniques & linkability |
-| [docs/configuration.md](docs/configuration.md) | Full environment variable reference, engagement profiles (`scripts/anon`), `model` CLI, encrypted vaults, `/audit`, building `Anonbar.app` |
-| [docs/integrations.md](docs/integrations.md) | Claude Code, OpenAI / Responses API, Google Gemini, Burp Suite, MCP stdio wrapper (`anonproxy mcp`), Docker Compose details |
-| [docs/evaluation.md](docs/evaluation.md) | `anonproxy verify`, synthetic benchmark (`anonproxy.evalkit`), local unlabelled real-data audit (`anonproxy.evalkit.realworld`), test suite |
-| [training/README.md](training/README.md) | Fine-tuning and exporting the in-process ONNX `ner` model (Colab notebooks + local GPU), publishing `models-*` releases, data/model attribution |
-| [burp/README.md](burp/README.md) | Building, loading, and using the Burp Suite extension |
-| [THREAT-MODEL.md](THREAT-MODEL.md) | Assets, trust boundaries, and residual risks |
-| [SECURITY.md](SECURITY.md) | Reporting security issues |
+| [QUICKSTART.md](https://github.com/jfreemansh/Anonproxy/blob/main/QUICKSTART.md) | 3-step no-jargon setup for the terminal CLI |
+| [docs/detection.md](https://github.com/jfreemansh/Anonproxy/blob/main/docs/detection.md) | All 8 detection backends, example chains, scope seed, derived usernames, techniques & linkability |
+| [docs/configuration.md](https://github.com/jfreemansh/Anonproxy/blob/main/docs/configuration.md) | Full environment variable reference, engagement profiles (`scripts/anon`), `model` CLI, encrypted vaults, `/audit`, building `Anonbar.app` |
+| [docs/integrations.md](https://github.com/jfreemansh/Anonproxy/blob/main/docs/integrations.md) | Claude Code, OpenAI / Responses API, Google Gemini, Burp Suite, MCP stdio wrapper (`anonproxy mcp`), Docker Compose details |
+| [docs/evaluation.md](https://github.com/jfreemansh/Anonproxy/blob/main/docs/evaluation.md) | `anonproxy verify`, synthetic benchmark (`anonproxy.evalkit`), local unlabelled real-data audit (`anonproxy.evalkit.realworld`), test suite |
+| [training/README.md](https://github.com/jfreemansh/Anonproxy/blob/main/training/README.md) | Fine-tuning and exporting the in-process ONNX `ner` model (Colab notebooks + local GPU), publishing `models-*` releases, data/model attribution |
+| [burp/README.md](https://github.com/jfreemansh/Anonproxy/blob/main/burp/README.md) | Building, loading, and using the Burp Suite extension |
+| [THREAT-MODEL.md](https://github.com/jfreemansh/Anonproxy/blob/main/THREAT-MODEL.md) | Assets, trust boundaries, and residual risks |
+| [SECURITY.md](https://github.com/jfreemansh/Anonproxy/blob/main/SECURITY.md) | Reporting security issues |
 
 ---
 
@@ -143,4 +143,4 @@ to [Releases](https://github.com/jfreemansh/Anonproxy/releases) and publishes sd
 
 ## License
 
-[MIT + No Capture License (`MITNC-1.1`)](LICENSE) (`LicenseRef-MITNC-1.1`) — permissive MIT-style terms for everyone except Excluded Parties (AI labs practicing asymmetric research restriction or VIP gating). Source-available; see [`LICENSE`](LICENSE) for full terms.
+[MIT + No Capture License (`MITNC-1.1`)](https://github.com/jfreemansh/Anonproxy/blob/main/LICENSE) (`LicenseRef-MITNC-1.1`) — permissive MIT-style terms for everyone except Excluded Parties (AI labs practicing asymmetric research restriction or VIP gating). Source-available; see [`LICENSE`](https://github.com/jfreemansh/Anonproxy/blob/main/LICENSE) for full terms.
