@@ -22,7 +22,8 @@ def render_page(engagement: str, token_required: bool, *,
     # token (if any) is read from the page URL ?token=... and forwarded as a
     # header on the data fetch, so it never needs to be embedded server-side.
     nonce_attr = f' nonce="{html.escape(csp_nonce)}"' if csp_nonce else ""
-    return (_PAGE.replace("__ENGAGEMENT_JS__", json.dumps(engagement))
+    eng_js = json.dumps(engagement).replace("<", "\\u003c")
+    return (_PAGE.replace("__ENGAGEMENT_JS__", eng_js)
                  .replace("__ENGAGEMENT__", html.escape(engagement))
                  .replace("__TOKEN_REQUIRED__", json.dumps(token_required))
                  .replace("__OFF_LOOPBACK__", json.dumps(bool(off_loopback)))

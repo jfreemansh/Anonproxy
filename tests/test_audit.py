@@ -47,6 +47,13 @@ def test_audit_page_escapes_llm_derived_fields():
     assert "#token=" in page
 
 
+def test_audit_page_escapes_script_breakout_in_engagement():
+    from anonproxy import audit
+    page = audit.render_page("x</script><script>alert(1)</script>", token_required=False)
+    assert "</script><script>" not in page
+    assert "\\u003c/script>" in page
+
+
 def test_export_reflects_anonymized_entities():
     tc, _ = _client()
     tc.post("/anonproxy/anonymize",

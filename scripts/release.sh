@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One-command release: bumps the three version locations, gates on tests,
-# tags and pushes. Prevents the manual triple-edit mistake class entirely.
+# One-command release: bumps all four version locations, gates on tests,
+# tags and pushes. Prevents manual version-drift mistakes entirely.
 #
 #   scripts/release.sh 0.2.0
 set -euo pipefail
@@ -13,6 +13,7 @@ git diff --quiet && git diff --cached --quiet || { echo "working tree not clean"
 git rev-parse -q --verify "refs/tags/v$VER" >/dev/null && { echo "tag v$VER exists"; exit 1; }
 
 sed -i '' "s/^version = \".*\"/version = \"$VER\"/" pyproject.toml
+sed -i '' "s/^__version__ = \".*\"/__version__ = \"$VER\"/" anonproxy/__init__.py
 sed -i '' "s/title=\"Anonproxy\", version=\"[^\"]*\"/title=\"Anonproxy\", version=\"$VER\"/" anonproxy/proxy/app.py
 sed -i '' "s/\${ANONBAR_VERSION:-[^}]*}/\${ANONBAR_VERSION:-$VER}/" scripts/build_app.sh
 
@@ -20,7 +21,7 @@ echo "== gating: ruff + pytest"
 ruff check anonproxy tests scripts/benchmark_roundtrip.py
 python3 -m pytest -q
 
-git add pyproject.toml anonproxy/proxy/app.py scripts/build_app.sh
+git add pyproject.toml anonproxy/__init__.py anonproxy/proxy/app.py scripts/build_app.sh
 git commit -q -m "Bump to $VER"
 git tag -a "v$VER" -m "v$VER"
 git push -q origin main "v$VER"
